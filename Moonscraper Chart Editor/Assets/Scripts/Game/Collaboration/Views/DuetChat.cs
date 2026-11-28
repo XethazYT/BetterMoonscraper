@@ -70,6 +70,26 @@ public class DuetChat : MonoBehaviour
         m_hidden = PlayerPrefs.GetInt(PrefHidden, 0) != 0;
     }
 
+    /// <summary>True while in a Collab room, where the chat can be shown.</summary>
+    public static bool available { get { return s_instance != null && isInSession; } }
+
+    /// <summary>Shows or puts away the chat, like its hide key (the Tools panel button uses this).</summary>
+    public static void ToggleShown()
+    {
+        if (s_instance == null || !isInSession)
+            return;
+        if (PreviewMode.isActive && !s_instance.m_shownInPreview)
+        {
+            s_instance.m_shownInPreview = true;
+            if (s_instance.m_hidden)
+                s_instance.SetHidden(false);
+            return;
+        }
+        if (s_instance.m_writing)
+            s_instance.StopWriting();
+        s_instance.SetHidden(!s_instance.m_hidden);
+    }
+
     void SetHidden(bool hidden)
     {
         m_hidden = hidden;
