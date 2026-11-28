@@ -202,6 +202,7 @@ public class DuetPanel : MonoBehaviour
     string m_portText;
     string m_address;
     string m_password = string.Empty;
+    const string DirectIpWarning = "WARNING: Direct IP shares the host's IP address with everyone who joins, and the host sees joiners' IPs. Use Room code to keep IPs hidden.";
     const int MinPasswordLength = 4;   // Direct IP only. Not saved, except to rejoin after closing Moonscraper.
     string m_roomCodeInput = string.Empty;
     bool m_useRooms = true;
@@ -827,6 +828,16 @@ public class DuetPanel : MonoBehaviour
             }
         }
 
+        if (useRooms)
+        {
+            GUILayout.Label("Room codes keep everyone's IP address hidden, even from the host.");
+        }
+        else
+        {
+            GUILayout.Space(8);
+            GUILayout.Label(DirectIpWarning);
+        }
+
         if (!useRooms)
         {
             GUILayout.Space(8);
@@ -906,6 +917,7 @@ public class DuetPanel : MonoBehaviour
             if (m_localAddresses == null)
                 m_localAddresses = LocalAddresses();
 
+            GUILayout.Label(DirectIpWarning);
             GUILayout.Label("Your buddy joins with one of these addresses:");
             foreach (string address in m_localAddresses)
                 GUILayout.Label("    " + address);

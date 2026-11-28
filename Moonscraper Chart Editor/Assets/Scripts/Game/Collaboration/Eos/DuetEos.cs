@@ -1,8 +1,8 @@
 // See LICENSE in project root for license information.
 
 // Online rooms for Duet Mode over Epic Online Services. The host makes a lobby whose ID is a short room code and
-// joiners find it by that code. Messages then go straight between the two PCs over EOS P2P, which falls back to
-// Epic's relay servers when a direct connection isn't possible. Everyone signs in anonymously with a device ID.
+// joiners find it by that code. Messages then go between the PCs over EOS P2P, always through Epic's relay
+// servers (ForceRelays), so nobody in a room ever learns anyone else's IP address, not even the host. Everyone signs in anonymously with a device ID.
 //
 // Only compiled when DUET_EOS is defined (Assets/csc.rsp), because the EOS SDK isn't part of the repository.
 // Setup is in DuetTests/EOS-SETUP.md.
@@ -235,6 +235,12 @@ public class DuetEos : MonoBehaviour, IDuetRoomProvider
             OutgoingPacketQueueMaxSizeBytes = P2PInterface.MAX_QUEUE_SIZE_UNLIMITED,
         };
         p2p.SetPacketQueueSize(ref queueOptions);
+
+        // Relay only: a direct connection would hand each PC the other's IP address
+        SetRelayControlOptions relayOptions = new SetRelayControlOptions { RelayControl = RelayControl.ForceRelays };
+        Result relayResult = p2p.SetRelayControl(ref relayOptions);
+        if (relayResult != Result.Success)
+            Debug.LogWarning("Duet EOS: couldn't force relay connections: " + relayResult);
 
         AddNotifyPeerConnectionRequestOptions requestOptions = new AddNotifyPeerConnectionRequestOptions { LocalUserId = m_localUser, SocketId = m_socket };
         m_requestNotification = p2p.AddNotifyPeerConnectionRequest(ref requestOptions, null, OnConnectionRequest);
