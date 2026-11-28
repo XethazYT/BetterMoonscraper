@@ -17,7 +17,7 @@ warning fades as more people download and run it, and it stays gone across new v
    third-party runtime libraries and only BetterMoonscraper's own files are signed.
 2. They also want a short code signing policy on the project page, for example in README.md:
    "Free code signing provided by SignPath.io, certificate by SignPath Foundation. Committers and reviewers:
-   xethazyt-ai. Approver: xethazyt-ai. Privacy: this program only connects to other computers for Collab Mode
+   Xethaz (XethazYT). Approver: Xethaz (XethazYT). Privacy: this program only connects to other computers for Collab Mode
    sessions you start or join, to check GitHub for updates (can be turned off in Help > Updates), and to search iTunes
    when you press Fill from name+artist."
    Turn on two-factor sign-in on GitHub (they require it).

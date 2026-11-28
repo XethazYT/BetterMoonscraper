@@ -30,6 +30,19 @@ A [`PKGBUILD` file for Arch Linux](aur/PKGBUILD) is included in the repository.
 
 Other distribution packagers can use the `PKGBUILD` file for reference.
 
+## Windows says "Windows protected your PC"
+Until the code signing certificate below builds up reputation, Windows may show a blue box the first time you open BetterMoonscraper. Click **More info**, then **Run anyway**.
+
+## Code signing policy
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: Xethaz (XethazYT)
+- Approvers: Xethaz (XethazYT)
+
+Windows builds are made by GitHub Actions on GitHub-hosted runners, straight from this repository's source.
+
+**Privacy policy:** BetterMoonscraper doesn't collect or send any personal data. It only connects to other computers when you start or join a Collab Mode session, when it checks GitHub for updates (turn this off in Help > Updates), or when you press Fill from name+artist (an iTunes search). Collab Mode room codes go through Epic Online Services, which only sees an anonymous device ID. People in your session see the Collab name and color you pick.
+
 ## License
 BetterMoonscraper is free and open source under the BSD 3-Clause License, the same license as Moonscraper Chart Editor. Moonscraper's original copyright notice is kept in [LICENSE](LICENSE), alongside BetterMoonscraper's. Every download includes `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt`. BetterMoonscraper is not made or endorsed by Alexander Ong, Clone Hero, or Epic Games, and contains no Clone Hero art.
 
