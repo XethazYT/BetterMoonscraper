@@ -435,29 +435,39 @@ public class DuetPanel : MonoBehaviour
             m_session.OnLocalEdit(edit.changes);
     }
 
+    /// <summary>Shows or puts away the Collab Mode window, like its key (the Tools panel button uses this).</summary>
+    public static void ToggleWindow()
+    {
+        if (s_instance != null)
+            s_instance.ToggleVisible();
+    }
+
+    void ToggleVisible()
+    {
+        if (PreviewMode.isActive && !m_shownInPreview)
+        {
+            // Hidden by Preview Mode: bring it out over the preview
+            m_shownInPreview = true;
+            m_visible = true;
+        }
+        else
+        {
+            m_visible = !m_visible;
+            if (!m_visible)
+            {
+                isTyping = false;
+                m_shownInPreview = false;
+            }
+        }
+    }
+
     void Update()
     {
         if (!PreviewMode.isActive)
             m_shownInPreview = false;   // So Preview Mode starts with the window put away each time
 
         if (MSChartEditorInput.GetInputDown(MSChartEditorInputActions.DuetToggleWindow))
-        {
-            if (PreviewMode.isActive && !m_shownInPreview)
-            {
-                // Hidden by Preview Mode: bring it out over the preview
-                m_shownInPreview = true;
-                m_visible = true;
-            }
-            else
-            {
-                m_visible = !m_visible;
-                if (!m_visible)
-                {
-                    isTyping = false;
-                    m_shownInPreview = false;
-                }
-            }
-        }
+            ToggleVisible();
 
         if ((Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1)) && IsPointerOverPanel())
             isMouseHeldOnPanel = true;

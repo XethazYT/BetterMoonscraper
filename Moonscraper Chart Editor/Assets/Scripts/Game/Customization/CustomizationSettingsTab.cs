@@ -159,6 +159,10 @@ public class CustomizationSettingsTab : MonoBehaviour
                 list.scrollSensitivity = Mathf.Max(list.scrollSensitivity, DropdownScrollSensitivity);
         }
 
+        // Type to search in the open lists (long with many highways or color profiles), without changing the layout
+        foreach (Dropdown dropdown in m_group.GetComponentsInChildren<Dropdown>(true))
+            DropdownSearch.AddTo(dropdown);
+
         // Reads every picked file again, for after editing a color profile or image while Moonscraper is open
         AddButton("Reload", ControlLeft, ReloadAll);
         ++m_rows;

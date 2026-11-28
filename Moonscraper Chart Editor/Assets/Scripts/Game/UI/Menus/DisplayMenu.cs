@@ -24,7 +24,8 @@ public class DisplayMenu : MonoBehaviour {
     {
         MovementController.cancel = true;
 
-        bool exitInput = MSChartEditorInput.GetInputDown(MSChartEditorInputActions.CloseMenu) && !editor.uiServices.popupBlockerEnabled;
+        bool exitInput = MSChartEditorInput.GetInputDown(MSChartEditorInputActions.CloseMenu) && !editor.uiServices.popupBlockerEnabled
+            && !DropdownSearch.isTyping;     // Escape clears a drop-down search or closes just the list
         bool clickedOutSideWindow = Input.GetMouseButtonDown(0) && !RectTransformUtility.RectangleContainsScreenPoint(mouseArea, editor.uiServices.GetUIMousePosition());
 
         if (clickedOutSideWindow)

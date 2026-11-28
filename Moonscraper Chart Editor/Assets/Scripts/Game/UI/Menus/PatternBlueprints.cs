@@ -356,6 +356,13 @@ public partial class PatternBlueprints : MonoBehaviour
         return true;
     }
 
+    /// <summary>Opens or closes the window, like F9 (the Tools panel button uses this).</summary>
+    public static void ToggleWindow()
+    {
+        if (s_instance != null)
+            s_instance.Toggle();
+    }
+
     public void Toggle()
     {
         m_visible = !m_visible;
