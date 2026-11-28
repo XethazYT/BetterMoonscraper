@@ -34,7 +34,7 @@ Other distribution packagers can use the `PKGBUILD` file for reference.
 Until the code signing certificate below builds up reputation, Windows may show a blue box the first time you open BetterMoonscraper. Click **More info**, then **Run anyway**.
 
 ## Code signing policy
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 - Committers and reviewers: Xethaz (XethazYT)
 - Approvers: Xethaz (XethazYT)
