@@ -180,8 +180,87 @@ jobs:
           & $patcher -windows -applicationPath "$($app.FullName)"
           # 0 = patched, 183 = already patched
           if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 183) { throw "Patcher failed with exit code $LASTEXITCODE" }
-          Compress-Archive -Path "$($app.FullName)" -DestinationPath $env:ZIP_NAME
           "APP_FOLDER=$($app.Name)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Code signing gets rid of Windows' blue "Windows protected your PC" screen once the signature has built up
+      # reputation. Off until one of these is set up (see SIGNING.md); without them the build is simply unsigned.
+      #   SignPath Foundation (free for open source): secrets SIGNPATH_API_TOKEN, SIGNPATH_ORGANIZATION_ID
+      #   Azure Trusted Signing (paid): secrets AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
+      #     AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE
+      - name: Check code signing setup
+        id: signing
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+        run: |
+          $signpath = [bool]$env:SIGNPATH_API_TOKEN -and [bool]$env:SIGNPATH_ORGANIZATION_ID
+          $azure = -not $signpath -and [bool]$env:AZURE_CLIENT_SECRET -and [bool]$env:AZURE_SIGNING_ACCOUNT
+          "signpath=$($signpath.ToString().ToLower())" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "azure=$($azure.ToString().ToLower())" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if ($signpath) { "Signing with SignPath" } elseif ($azure) { "Signing with Azure Trusted Signing" } else { "::notice::No code signing set up, so this build is unsigned (see SIGNING.md)" }
+
+      - name: Upload unsigned app for SignPath
+        if: steps.signing.outputs.signpath == 'true'
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-app
+          path: ci-build/
+          retention-days: 1
+
+      - name: Sign with SignPath
+        if: steps.signing.outputs.signpath == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'BetterMoonscraper' }}
+          signing-policy-slug: ${{ github.ref_name == 'master' && (vars.SIGNPATH_RELEASE_POLICY || 'release-signing') || (vars.SIGNPATH_TEST_POLICY || 'test-signing') }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION || 'initial' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed
+
+      - name: Use the signed files
+        if: steps.signing.outputs.signpath == 'true'
+        shell: pwsh
+        run: |
+          robocopy signed ci-build /E /IS /IT /NFL /NDL /NJH /NJS
+          if ($LASTEXITCODE -ge 8) { throw "Copying the signed files failed ($LASTEXITCODE)" }
+          $global:LASTEXITCODE = 0
+
+      - name: Sign with Azure Trusted Signing
+        if: steps.signing.outputs.azure == 'true'
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: ci-build/${{ env.APP_FOLDER }}
+          files-folder-filter: exe,dll
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Zip the app
+        shell: pwsh
+        run: |
+          $app = Join-Path ci-build $env:APP_FOLDER
+          # The license and notices have to ship with every copy (BSD 3-Clause, and the BASS and EOS terms)
+          foreach ($notice in "LICENSE.txt", "THIRD-PARTY-NOTICES.txt") {
+            if (-not (Test-Path (Join-Path $app $notice))) { throw "$notice is missing from the build" }
+          }
+          $exe = Get-ChildItem $app -Filter *.exe | Where-Object { $_.Name -notlike "UnityCrashHandler*" } | Select-Object -First 1
+          if ($exe) { "Signature of $($exe.Name): $((Get-AuthenticodeSignature $exe.FullName).Status)" }
+          Compress-Archive -Path $app -DestinationPath $env:ZIP_NAME
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

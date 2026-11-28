@@ -31,6 +31,12 @@ A [`PKGBUILD` file for Arch Linux](aur/PKGBUILD) is included in the repository.
 Other distribution packagers can use the `PKGBUILD` file for reference.
 
 ## License
+BetterMoonscraper is free and open source under the BSD 3-Clause License, the same license as Moonscraper Chart Editor. Moonscraper's original copyright notice is kept in [LICENSE](LICENSE), alongside BetterMoonscraper's. Every download includes `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt`. BetterMoonscraper is not made or endorsed by Alexander Ong, Clone Hero, or Epic Games, and contains no Clone Hero art.
+
+- See [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) for the libraries BetterMoonscraper adds or ships (BASS, Epic Online Services, encoders, fonts).
+- See [SIGNING.md](SIGNING.md) for how the Windows build gets code signed.
+
+Moonscraper's original license notes:
 - See [attribution.txt](https://github.com/FireFox2000000/Moonscraper-Chart-Editor/blob/master/Moonscraper%20Chart%20Editor/Assets/Documentation/attribution.txt) for third party libraries and resources included in this repository.
 - See [LICENSE](LICENSE).
 - The BASS audio library (a dependency of this application) is a commercial product. While it is free for non-commercial use, please ensure to obtain a valid licence if you plan on distributing any application using it commercially.

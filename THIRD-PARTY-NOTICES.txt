@@ -1,0 +1,77 @@
+BetterMoonscraper - third-party notices
+=======================================
+
+BetterMoonscraper is a modified version of Moonscraper Chart Editor by Alexander "FireFox" Ong
+(https://github.com/FireFox2000000/Moonscraper-Chart-Editor). It is not made, endorsed or supported by
+him. Moonscraper's source code is used under the BSD 3-Clause License; its copyright notice and license
+text are kept in LICENSE.txt. BetterMoonscraper's own additions are released under the same license.
+
+The "Moonscraper" and "Moonscraper Chart Editor" names, logo and branding belong to Alexander Ong and are
+not covered by the license.
+
+BetterMoonscraper also includes or uses the software and resources below. They stay under their own
+licenses, which are not changed by BetterMoonscraper's license. Moonscraper's own list, with full license
+texts, is in Documentation/attribution.txt.
+
+----------------------------------------------------------------------------------------
+
+BASS, BASS_FX, BASSenc, BASSenc_OGG, BASSenc_OPUS and BASSOPUS (bass*.dll)
+Copyright (c) 1999-2024 Un4seen Developments Ltd. All rights reserved. https://www.un4seen.com
+Free for non-commercial use only. Anyone who distributes BetterMoonscraper commercially (sold, bundled
+with a paid product, or funded by payments tied to it) needs their own BASS licence from Un4seen.
+
+BASS.NET API (Bass.Net.dll)
+Copyright (c) 2005-2024 radio42, Bernd Niedergesaess. All rights reserved. Used under its free
+non-commercial licence.
+
+----------------------------------------------------------------------------------------
+
+Epic Online Services SDK (EOS/EOSSDK-Win64-Shipping.dll and the EOS C# bindings compiled into the game)
+Copyright Epic Games, Inc. All rights reserved. Used under the Epic Online Services SDK License Agreement
+(https://dev.epicgames.com/en-US/services/terms/agreements). Collab Mode room codes use Epic's Connect,
+Lobbies and Peer-to-Peer services. The SDK is not covered by BetterMoonscraper's license and is not part
+of the public source code. Epic Games does not endorse BetterMoonscraper.
+
+----------------------------------------------------------------------------------------
+
+oggenc2 (StreamingAssets/oggenc2.exe) - Ogg Vorbis encoder, built on libvorbis and libogg
+Copyright (c) Xiph.Org Foundation. BSD-style license: https://xiph.org/licenses/bsd/
+
+opusenc (StreamingAssets/opusenc.exe) - Opus encoder (opus-tools), built on libopus and libogg
+Copyright (c) Xiph.Org Foundation and contributors. BSD-style license: https://opus-codec.org/license/
+
+----------------------------------------------------------------------------------------
+
+SDL2 (SDL2.dll) - Copyright (C) 1997-2024 Sam Lantinga. zlib license. https://www.libsdl.org/
+
+Octokit (Octokit.dll) - Copyright (c) GitHub, Inc. MIT License. https://github.com/octokit/octokit.net
+
+DryWetMIDI (Melanchall.DryWetMidi.dll) - Copyright (c) 2018 Maxim Dobroselsky. MIT License.
+
+FFmpeg.AutoGen (FFmpeg.AutoGen.dll) - Copyright (c) Ruslan Balanukhin. GNU LGPL v3.
+Source: https://github.com/Ruslan-B/FFmpeg.AutoGen
+
+X11.Net (X11.dll) - Copyright (c) 2018 Andrew Newlands. MIT License.
+
+UnityStandaloneFileBrowser - Copyright (c) 2017 Gokhan Gokce. MIT License.
+Ookii.Dialogs (Ookii.Dialogs.dll) - Copyright (c) Sven Groot (Ookii.org). BSD 3-Clause style license.
+System.Windows.Forms.dll - from the Mono project. MIT License.
+
+Unity engine and player (UnityPlayer.dll, MonoBleedingEdge and the game's Data folder)
+Copyright (c) Unity Technologies. Used under the Unity Terms of Service.
+
+----------------------------------------------------------------------------------------
+
+Fonts
+- Unispace (also used as the Collab Mode title font) - Copyright (c) 2000 Ray Larabie, Typodermic Fonts.
+- Inconsolata-based text font (YuriFont, also used as the Collab Mode text font) - based on Inconsolata
+  by Raph Levien, SIL Open Font License 1.1.
+- Roboto - Copyright Google. Apache License 2.0.
+- Calibri and Microsoft Sans Serif - Copyright Microsoft Corporation (carried over from Moonscraper).
+
+----------------------------------------------------------------------------------------
+
+Clone Hero
+BetterMoonscraper is not made by or affiliated with Clone Hero or srylain. It contains no Clone Hero art.
+The Clone Hero color profile, highway, note skin and score features only read files that you already
+have on your own computer.

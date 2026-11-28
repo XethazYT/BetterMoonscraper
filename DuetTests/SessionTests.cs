@@ -93,6 +93,7 @@ public static class SessionTests
 
         hostSong.Edit(Add(new Note(0, 0)), Add(new Note(192, 1, 96)), Add(new BPM(768, 140000)));
 
+        DuetSession.buildId = "v1.0 aaaaaaa";
         DuetSession host = DuetSession.Host(hostSong, "Robert", 0, "pw");  // Port 0 picks any free port
         DuetSession alice = DuetSession.Join(aliceSong, "Alex", "127.0.0.1", host.port, "pw");
         List<DuetSession> all = new List<DuetSession> { host, alice };
@@ -151,6 +152,23 @@ public static class SessionTests
         Pump(all, () => aliceSong.receivedFiles != null && aliceSong.receivedFiles.ContainsKey("song.ogg") && bobSong.receivedFiles != null && bobSong.receivedFiles.ContainsKey("song.ogg"));
         Expect("audio added mid-session reaches everyone", aliceSong.receivedFiles != null && aliceSong.receivedFiles.ContainsKey("song.ogg") && bobSong.receivedFiles != null && bobSong.receivedFiles.ContainsKey("song.ogg"));
         Expect("joiners learn which stem the new audio is", aliceSong.audioFileNames.ContainsKey(Song.AudioInstrument.Song) && aliceSong.audioFileNames[Song.AudioInstrument.Song] == "song.ogg");
+
+        Expect("same builds: nobody is flagged", host.UsersOnOtherBuilds().Count == 0 && alice.UsersOnOtherBuilds().Count == 0 && bob.UsersOnOtherBuilds().Count == 0);
+
+        // Someone on another download with the same Collab protocol joins, and everyone can see it
+        DuetSession.buildId = "v1.0 bbbbbbb";
+        DuetSession carol = DuetSession.Join(new TestSong("carol"), "Carol", "127.0.0.1", host.port, "pw");
+        DuetSession.buildId = "v1.0 aaaaaaa";
+        all.Add(carol);
+        Pump(all, () => carol.state == DuetSession.State.Connected && alice.users.Count == 4 && bob.users.Count == 4);
+        Expect("different build: the host flags the newcomer", host.UsersOnOtherBuilds().Count == 1 && host.UsersOnOtherBuilds()[0].name == "Carol");
+        Expect("different build: the host's log warns", host.log.Exists(l => l.Contains("Carol") && l.Contains("different") && l.Contains("v1.0 bbbbbbb")));
+        Expect("different build: other joiners flag the newcomer", alice.UsersOnOtherBuilds().Count == 1 && bob.UsersOnOtherBuilds().Count == 1 && bob.UsersOnOtherBuilds()[0].build == "v1.0 bbbbbbb");
+        Expect("different build: the newcomer flags everyone else", carol.UsersOnOtherBuilds().Count == 3);
+        Expect("different build: the newcomer's log warns about the host", carol.log.Exists(l => l.Contains("host") && l.Contains("v1.0 aaaaaaa")));
+        carol.Leave();
+        all.Remove(carol);
+        Pump(all, () => host.users.Count == 3 && alice.users.Count == 3);
 
         // Someone running a different version is turned away with a reason
         DuetConnection stranger = DuetConnection.Connect("127.0.0.1", host.port, 2000);

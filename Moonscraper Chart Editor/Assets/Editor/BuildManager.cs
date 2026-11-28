@@ -300,7 +300,17 @@ public class BuildManager  {
             FileUtil.CopyFileOrDirectory("Assets/Documentation", Path.Combine(path, "Documentation"));
         }
 
-        string extraFilesDir = "Assets/ExtraBuildFiles";
+        // The license and third-party notices must go out with every copy of the app (BSD 3-Clause, clause 2)
+        foreach (string notice in new string[] { "LICENSE", "THIRD-PARTY-NOTICES.txt" })
+        {
+            string source = Path.Combine("..", notice);
+            if (File.Exists(source))
+                File.Copy(source, Path.Combine(path, Path.GetFileNameWithoutExtension(notice) + ".txt"), true);
+            else
+                Debug.LogError("Missing " + notice + " in the repository root; the build must include it");
+        }
+
+                string extraFilesDir = "Assets/ExtraBuildFiles";
         if (Directory.Exists(extraFilesDir))
         {
             // Copy a file from the project folder to the build folder, alongside the built game.
