@@ -303,7 +303,16 @@ jobs:
           $version = $line.Matches[0].Groups[1].Value
           $tag = "v$version"
           gh release view $tag 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) { "$tag already released, nothing to do"; $global:LASTEXITCODE = 0; exit 0 }
+          if ($LASTEXITCODE -eq 0) {
+            # Older version releases get the code signing policy link SignPath Foundation asks for, once
+            $body = (gh release view $tag --json body --jq .body) -join "`n"
+            if ($body -notmatch "Code signing policy") {
+              $policy = "[Code signing policy](${{ github.server_url }}/${{ github.repository }}#code-signing-policy)"
+              gh release edit $tag --notes ($body.TrimEnd() + "`n`n" + $policy)
+              "Added the code signing policy link to $tag"
+            }
+            "$tag already released, nothing more to do"; $global:LASTEXITCODE = 0; exit 0
+          }
           $global:LASTEXITCODE = 0
           $notes = @"
           BetterMoonscraper $tag.
