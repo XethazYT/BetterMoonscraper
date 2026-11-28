@@ -34,6 +34,8 @@ public class DropdownSearch : MonoBehaviour
     string m_query = string.Empty;
     int m_highlight = -1;       // Position in m_visible
     bool m_hadNavigation;
+    Color m_captionColor, m_shownColor;
+    const float HintAlpha = 0.45f;
     KeyCode m_heldKey = KeyCode.None;
     float m_nextRepeat;
 
@@ -66,7 +68,7 @@ public class DropdownSearch : MonoBehaviour
         else if (open && m_list)
             HandleKeys();
 
-        if (m_list && m_query.Length > 0)
+        if (m_list)
             ShowQuery();
     }
 
@@ -111,6 +113,10 @@ public class DropdownSearch : MonoBehaviour
         if (events)
             events.sendNavigationEvents = false;
         isTyping = true;
+        Text caption = m_dropdown.captionText;
+        if (caption)
+            m_captionColor = m_shownColor = caption.color;
+        Debug.Log("Dropdown search: " + name + " opened with " + m_items.Count + " items");
 
         ApplyFilter();
         m_highlight = Mathf.Max(0, m_visible.IndexOf(m_dropdown.value));
@@ -123,11 +129,8 @@ public class DropdownSearch : MonoBehaviour
         m_items.Clear();
         m_slotY.Clear();
         m_visible.Clear();
-        if (m_query.Length > 0)
-        {
-            m_query = string.Empty;
-            m_dropdown.RefreshShownValue();     // Puts the picked name back in the box
-        }
+        m_query = string.Empty;
+        RestoreCaption();
         EventSystem events = EventSystem.current;
         if (events && m_hadNavigation)
             events.sendNavigationEvents = true;
@@ -202,8 +205,6 @@ public class DropdownSearch : MonoBehaviour
                 m_highlight = 0;     // Best guess is the first match
             else
                 m_highlight = Mathf.Max(0, m_visible.IndexOf(keep >= 0 ? keep : m_dropdown.value));
-            if (m_query.Length == 0)
-                m_dropdown.RefreshShownValue();
             Highlight();
         }
 
@@ -350,12 +351,28 @@ public class DropdownSearch : MonoBehaviour
         m_content.anchoredPosition = new Vector2(m_content.anchoredPosition.x, scrolled);
     }
 
-    // What's typed, in the drop-down's own box, with a blinking bar for a caret
+    void RestoreCaption()
+    {
+        Text caption = m_dropdown.captionText;
+        if (caption && caption.color == m_shownColor)
+            caption.color = m_captionColor;     // Left alone if something else (the theme) recoloured it meanwhile
+        m_dropdown.RefreshShownValue();     // Puts the picked name back in the box
+    }
+
+    // While the list is open the drop-down's own box is the search box: a faint "Type to search..." until you type,
+    // then what's typed with a blinking bar for a caret
     void ShowQuery()
     {
         Text caption = m_dropdown.captionText;
         if (!caption)
             return;
+        if (m_query.Length == 0)
+        {
+            caption.color = m_shownColor = new Color(m_captionColor.r, m_captionColor.g, m_captionColor.b, m_captionColor.a * HintAlpha);
+            caption.text = "Type to search...";
+            return;
+        }
+        caption.color = m_shownColor = m_captionColor;
         bool caret = Mathf.FloorToInt(Time.unscaledTime / CaretBlinkSeconds) % 2 == 0;
         string text = m_query + (caret ? "|" : " ");
         if (m_visible.Count == 0)
