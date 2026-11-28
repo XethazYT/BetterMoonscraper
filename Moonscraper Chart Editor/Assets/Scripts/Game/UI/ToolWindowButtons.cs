@@ -15,8 +15,13 @@ public class ToolWindowButtons : MonoBehaviour
 {
     const string IconFolder = "Tool Icons/";
 
+    const float RowGap = 5;     // Same as the gap between the two columns; Moonscraper had none, so rows touched
+
     static ToolWindowButtons s_instance;
     GameObject m_chatButton;
+    RectTransform m_panel, m_content, m_viewport;
+    float m_baseBottom;     // The panel's own bottom edge, before it grew to fit the extra rows
+    bool m_ready;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     static void Bootstrap()
@@ -49,6 +54,16 @@ public class ToolWindowButtons : MonoBehaviour
         m_chatButton = Add(template, content, "Collab Chat Button", "chat", "Collab Chat\nShortcut Key: |DuetHideChat|", DuetChat.ToggleShown);
         Add(template, content, "Pattern Blueprints Button", "blueprints", "Pattern Blueprints\nShortcut Key: |PatternBlueprints|", PatternBlueprints.ToggleWindow);
 
+        // Even gaps between rows, and the panel grows down so every row shows without scrolling
+        GridLayoutGroup grid = content.GetComponent<GridLayoutGroup>();
+        if (grid)
+            grid.spacing = new Vector2(grid.spacing.x, Mathf.Max(grid.spacing.y, RowGap));
+        m_panel = (RectTransform)transform;
+        m_content = (RectTransform)content;
+        m_viewport = content.parent as RectTransform;
+        m_baseBottom = m_panel.offsetMin.y;
+        m_ready = true;
+
         // Collab and Pattern Blueprints first, so outside a room the grid stays full (8 tools + 2 on guitar)
         if (m_chatButton)
         {
@@ -67,6 +82,23 @@ public class ToolWindowButtons : MonoBehaviour
     {
         if (m_chatButton && m_chatButton.activeSelf != DuetChat.available)
             m_chatButton.SetActive(DuetChat.available);
+    }
+
+    void LateUpdate()
+    {
+        if (m_ready && m_viewport)
+            FitPanelToButtons();
+    }
+
+    // Moves the panel's bottom edge down just far enough for all the rows (the drum roll and chat buttons come and go)
+    void FitPanelToButtons()
+    {
+        float needed = LayoutUtility.GetPreferredHeight(m_content) + RowGap;
+        float grown = m_baseBottom - m_panel.offsetMin.y;
+        float viewportWithoutGrowth = m_viewport.rect.height - grown;
+        float grow = Mathf.Max(0, Mathf.Ceil(needed - viewportWithoutGrowth));
+        if (Mathf.Abs(grow - grown) > 0.5f)
+            m_panel.offsetMin = new Vector2(m_panel.offsetMin.x, m_baseBottom - grow);
     }
 
     static GameObject Add(Transform template, Transform content, string name, string icon, string hint, UnityEngine.Events.UnityAction onClick)
