@@ -73,6 +73,40 @@ public class SettingsController : TabMenu
         sustainGapTimeInput.text = Globals.gameSettings.sustainGapTimeMs.ToString();
         lyricEditorPhaseEndTimeInput.text = Globals.gameSettings.lyricEditorSettings.phaseEndThreashold.ToString();
         lyricEditorPhaseEndTimeInput.onValidateInput = LocalesManager.ValidateDecimalInput;
+        SetUpClapVolume();
+    }
+
+    // Clap volume, under Music Vol. Moonscraper's own Clap Vol row, which it had hidden. It goes up to 400%, so the
+    // middle of the slider is louder than Moonscraper's clap.
+    const int ClapVolumeStep = 5;
+    bool m_clapVolumePending = false;
+
+    void SetUpClapVolume()
+    {
+        if (!clapSourceSlider)
+            return;
+
+        clapSourceSlider.onValueChanged = new Slider.SliderEvent();
+        clapSourceSlider.wholeNumbers = true;
+        clapSourceSlider.minValue = ClapSound.MinVolumePercent / ClapVolumeStep;
+        clapSourceSlider.maxValue = ClapSound.MaxVolumePercent / ClapVolumeStep;
+        clapSourceSlider.value = ClapSound.volumePercent / ClapVolumeStep;
+
+        clapSourceSlider.onValueChanged.AddListener(value => m_clapVolumePending = true);
+    }
+
+    // The clap is rebuilt when the slider is let go, rather than for every step of a drag
+    void ApplyClapVolume()
+    {
+        if (m_clapVolumePending && clapSourceSlider)
+            ClapSound.volumePercent = Mathf.RoundToInt(clapSourceSlider.value * ClapVolumeStep);
+        m_clapVolumePending = false;
+    }
+
+    protected override void OnDisable()
+    {
+        ApplyClapVolume();
+        base.OnDisable();
     }
 
     protected override void Update()
@@ -114,7 +148,8 @@ public class SettingsController : TabMenu
         Globals.gameSettings.vol_crowd.value = crowdSourceSlider.value;
         Globals.gameSettings.sfxVolume = sfxSlider.value;
 
-        //editor.clapSource.volume = clapSourceSlider.value;
+        if (m_clapVolumePending && !Input.GetMouseButton(0))
+            ApplyClapVolume();
 
         Globals.gameSettings.vol_master.value = masterVolumeSlider.value / 10.0f;
         AudioListener.volume = Globals.gameSettings.vol_master;
@@ -142,8 +177,15 @@ public class SettingsController : TabMenu
 
         leftyFlipToggle.isOn = Globals.gameSettings.notePlacementMode == GameSettings.NotePlacementMode.LeftyFlip;
 
-        switch(Application.targetFrameRate)
+        // BetterMoonscraper: VSync, in step with the monitor, is the smoothest, as frames are never shown unevenly
+        if (fpsSelectDropdown.options.Count <= VSyncDropdownIndex)
+            fpsSelectDropdown.options.Add(new Dropdown.OptionData("VSync (smoothest)"));
+
+        switch(BackgroundFrameRate.userFrameRate)
         {
+            case (BackgroundFrameRate.VSync):
+                fpsSelectDropdown.value = VSyncDropdownIndex;
+                break;
             case (60):
                 fpsSelectDropdown.value = 0;
                 break;
@@ -198,7 +240,11 @@ public class SettingsController : TabMenu
 		vocalSourceSlider.value = Globals.gameSettings.vol_vocals;
 		crowdSourceSlider.value = Globals.gameSettings.vol_crowd;
 
-        //clapSourceSlider.value = editor.clapSource.volume;
+        if (clapSourceSlider && clapSourceSlider.wholeNumbers)
+        {
+            clapSourceSlider.value = ClapSound.volumePercent / ClapVolumeStep;
+            m_clapVolumePending = false;
+        }
         musicPanSlider.value = Globals.gameSettings.audio_pan * 10.0f;
 
         extendedSustainsToggle.isOn = Globals.gameSettings.extendedSustainsEnabled;
@@ -245,13 +291,18 @@ public class SettingsController : TabMenu
         Update();
     }  
 
+    const int VSyncDropdownIndex = 4;
+
     public void SetFPS(int dropdownValue)
     {
+        if (dropdownValue == VSyncDropdownIndex)
+        {
+            BackgroundFrameRate.ApplyUserFrameRate(BackgroundFrameRate.VSync);
+            return;
+        }
+
         int fps = 60 * (int)(Mathf.Pow(2, dropdownValue));
-        if (fps > 240)
-            Application.targetFrameRate = -1;
-        else
-            Application.targetFrameRate = fps;
+        BackgroundFrameRate.ApplyUserFrameRate(fps > 240 ? -1 : fps);
     }
 
     public void SetClapStrum(bool value)

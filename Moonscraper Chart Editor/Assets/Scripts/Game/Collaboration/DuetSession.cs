@@ -37,14 +37,30 @@ public interface IDuetSongHost
     // Hosting: the song's files to send each joiner (audio, images, video, song.ini). See DuetFiles.
     List<string> GetSongFilePaths();
 
+    // Where those files are looked for: the chart's folder and the audio files wherever they are. Quick, with no disk
+    // access, so the background check for changed files can be started from it every frame it's due.
+    void GetSongFileSources(out string chartFolder, out List<string> audioPaths);
+
     // Joining: the host's files have arrived, by file name, at these paths on this computer
     void UseSongFiles(Dictionary<string, string> localPaths);
+
+    // Hosting: the open song's audio file names, by stem. Joining: the host changed them mid-session, so the files
+    // that come next fill these stems instead
+    Dictionary<Song.AudioInstrument, string> GetAudioFileNames();
+    void SetAudioFileNames(Dictionary<Song.AudioInstrument, string> fileNames);
+
+    // Goes up each time a different song is opened, for example when the host opens another chart mid-session
+    int songNumber { get; }
+
+    // Hosting again after a crash: a joiner's copy of the chart, which replaces the open chart but keeps its audio
+    void LoadRecoveredChart(string chartText);
 }
 
 public class DuetUser
 {
     public int id;
     public string name;
+    public string build = string.Empty;    // Their BetterMoonscraper version and commit, empty from builds too old to say
 }
 
 public class DuetChatLine
@@ -68,10 +84,20 @@ public class DuetChatLine
 /// </summary>
 public class DuetSession
 {
-    public const int ProtocolVersion = 3;  // 2: song files sent on join. 3: joiners prove they have the room code
+    public const int ProtocolVersion = 4;  // 2: song files sent on join. 3: joiners prove they have the room code. 4: selections
     public const int DefaultPort = 47820;
     const int HostUserId = 0;
     const int MaxLogLines = 8;
+
+    /// <summary>
+    /// Which BetterMoonscraper download this is (version and commit), set at launch. Everyone in a session is told
+    /// when someone's differs, since mixed builds can crash or disagree about edits.
+    /// </summary>
+    public static string buildId = string.Empty;
+    public const int MaxBuildLength = 40;
+
+    // This session's own build, taken from buildId when it starts
+    string m_build;
     const double PresenceIntervalSeconds = 0.05;
     const double SongInfoIntervalSeconds = 0.25;
     public const int MaxChatLength = 300;
@@ -79,10 +105,12 @@ public class DuetSession
     const int ChatHistoryForJoiners = 30;
 
     public enum Role { Host, Client }
-    public enum State { Connecting, Joining, Connected, Ended }
+    // HostLost: a joiner whose host vanished without ending the session, most likely a crash. The joiner keeps the
+    // chart and keeps trying to get back in, and once the host is back, gives them its copy, which has every edit.
+    public enum State { Connecting, Joining, Connected, HostLost, Ended }
 
     readonly IDuetSongHost m_song;
-    readonly string m_username;
+    string m_username;
 
     public Role role { get; private set; }
     public State state { get; private set; }
@@ -91,6 +119,9 @@ public class DuetSession
 
     // Hosting: while locked, nobody new can join. People already in stay.
     public bool isLocked { get; set; }
+
+    // Joining: the host's secret that lets you back in after losing the connection, even while it's locked
+    public string rejoinToken { get; set; }
 
     // Hosting: the most people allowed in at once, counting the host. Lowering it never removes anyone.
     int m_maxUsers = DuetRooms.MaxMembers;
@@ -107,6 +138,9 @@ public class DuetSession
 
     // Everyone else's latest presence, by user id
     public Dictionary<int, DuetPresence> presences { get; private set; }
+
+    // What everyone else has selected, by user id
+    public Dictionary<int, DuetSelection> selections { get; private set; }
 
     // The chat, oldest first, and how many lines have ever arrived (so the chat box can tell when there's a new one)
     public List<DuetChatLine> chat { get; private set; }
@@ -139,6 +173,12 @@ public class DuetSession
     // Hosting: who the host removed, or who got the code or password wrong too often, by IP or Epic ID. They can't
     // come back for the rest of the session.
     readonly HashSet<string> m_banned = new HashSet<string>();
+
+    // Hosting: a secret handed to each person who joins, so someone who lags out or closes Moonscraper can come back
+    // even while the session is locked. After a crash the host has forgotten them, so anyone coming back to the room
+    // after it counts too.
+    readonly HashSet<string> m_rejoinTokens = new HashSet<string>();
+    bool m_restartedAfterCrash = false;
     readonly Dictionary<string, int> m_wrongAttempts = new Dictionary<string, int>();
     const int MaxWrongAttempts = 5;
 
@@ -151,6 +191,24 @@ public class DuetSession
     IDuetLink m_host;
     IDuetConnector m_connector;
     Dictionary<string, object> m_heldHostMessage;
+
+    // Joining: how to reach the host again if they vanish, whether they said goodbye, and the next try
+    public Func<IDuetConnector> reconnect;
+    bool m_endedByHost = false;
+    bool m_recovering = false;
+    double m_nextReconnect = 0;
+    const double ReconnectEverySeconds = 3;
+    public double hostLostSeconds { get { return state == State.HostLost || m_recovering ? clockSeconds - m_hostLostAt : 0; } }
+    double m_hostLostAt = 0;
+
+    // Hosting again after a crash: waiting for a returning joiner's copy of the chart, from whom, and who else is waiting
+    bool m_awaitingRecoveryChart = false;
+    IDuetLink m_recoverySource;
+    readonly List<KeyValuePair<IDuetLink, Dictionary<string, object>>> m_waitingForChart = new List<KeyValuePair<IDuetLink, Dictionary<string, object>>>();
+    public bool isAwaitingRecoveryChart { get { return m_awaitingRecoveryChart; } }
+
+    // Once the recovered chart has loaded, only those who joined before it need it sent; the rest join with it
+    List<IDuetLink> m_joinedBeforeRecovery;
     int m_nextEditId = 1;
     readonly HashSet<int> m_unacknowledgedEdits = new HashSet<int>();
     bool m_awaitingSnapshot = false;
@@ -162,6 +220,12 @@ public class DuetSession
     readonly System.Diagnostics.Stopwatch m_clock = System.Diagnostics.Stopwatch.StartNew();
     DuetPresence m_localPresence;
     string m_lastSentPresence;
+    DuetSelection m_localSelection;
+
+    // Hosting: the song being shared, and the first edit number made to it
+    int m_songNumber;
+    int m_firstSeqOfSong = 0;
+    string m_lastSentSelection;
     double m_lastPresenceTime = double.MinValue;
     Dictionary<string, string> m_knownSongInfo;  // As last sent or received; null until the song settles
     double m_lastSongInfoTime = double.MinValue;
@@ -169,14 +233,28 @@ public class DuetSession
     public int unacknowledgedEditCount { get { return m_unacknowledgedEdits.Count; } }
     public bool isActive { get { return state != State.Ended; } }
 
+    // A line on what the session is doing, for the Duet log
+    public string Describe()
+    {
+        int sending = 0;
+        foreach (DuetFileSender sender in m_fileSenders.Values)
+        {
+            if (!sender.isDone)
+                ++sending;
+        }
+        return role + ", " + state + ", " + users.Count + " in the session, edit " + lastSeq + (sending > 0 ? ", sending files to " + sending : string.Empty);
+    }
+
     DuetSession(IDuetSongHost song, string username, Role role)
     {
         m_song = song;
         m_username = CleanName(username);
+        m_build = CleanBuild(buildId);
         this.role = role;
         users = new List<DuetUser>();
         log = new List<string>();
         presences = new Dictionary<int, DuetPresence>();
+        selections = new Dictionary<int, DuetSelection>();
         chat = new List<DuetChatLine>();
     }
 
@@ -196,8 +274,9 @@ public class DuetSession
     {
         DuetSession session = new DuetSession(song, username, Role.Host);
         session.m_listener = listener;
+        session.m_songNumber = song.songNumber;
         session.state = State.Connected;
-        session.users.Add(new DuetUser { id = HostUserId, name = session.m_username });
+        session.users.Add(new DuetUser { id = HostUserId, name = session.m_username, build = session.m_build });
         session.Log(logLine);
         return session;
     }
@@ -205,6 +284,7 @@ public class DuetSession
     public static DuetSession Join(IDuetSongHost song, string username, string address, int port, string password)
     {
         DuetSession session = Join(song, username, new DuetTcpConnector(address, port), "Connecting to " + address + ":" + port);
+        session.reconnect = () => new DuetTcpConnector(address, port);
         session.port = port;
         session.m_joinPassword = password;
         return session;
@@ -226,6 +306,26 @@ public class DuetSession
         End("You left the session");
     }
 
+    static string NewRejoinToken()
+    {
+        byte[] bytes = new byte[16];
+        using (System.Security.Cryptography.RandomNumberGenerator random = System.Security.Cryptography.RandomNumberGenerator.Create())
+            random.GetBytes(bytes);
+        return BitConverter.ToString(bytes).Replace("-", string.Empty);
+    }
+
+    // Hosting again after a crash: the first joiner to come back sends their copy of the chart, which has every edit
+    // made up to the crash, and it replaces the host's
+    public void ExpectRecovery()
+    {
+        if (role == Role.Host)
+        {
+            m_awaitingRecoveryChart = true;
+            m_restartedAfterCrash = true;
+            Log("Restarted after a crash. Waiting for someone to come back with the latest chart.");
+        }
+    }
+
     // Call every frame from the main thread
     public void Update()
     {
@@ -239,6 +339,11 @@ public class DuetSession
 
         if (state == State.Connected)
         {
+            if (role == Role.Host)
+            {
+                SendNewSongIfChanged();
+                SendSongFilesIfChanged();
+            }
             SendPresenceIfChanged();
             SendSongInfoIfChanged();
         }
@@ -308,6 +413,32 @@ public class DuetSession
         m_localPresence = presence;
         if (state == State.Connected)
             SendPresenceIfChanged();
+    }
+
+    // Call whenever the local user's selection might have changed. Sent only when it has.
+    public void SetLocalSelection(DuetSelection selection)
+    {
+        if (state != State.Connected || selection == null)
+            return;
+
+        Dictionary<string, object> message = selection.ToJson();
+        string json = DuetJson.Write(message);
+        if (json == m_lastSentSelection)
+            return;
+
+        m_localSelection = selection;
+        m_lastSentSelection = json;
+
+        if (role == Role.Host)
+        {
+            message["user"] = (double)HostUserId;
+            foreach (IDuetLink client in m_joinedClients)
+                client.Send(message);
+        }
+        else
+        {
+            m_host.Send(message);
+        }
     }
 
     void SendPresenceIfChanged()
@@ -450,6 +581,216 @@ public class DuetSession
 
     #region Host
 
+    // The details the snapshot leaves out, then the song's files, to a joiner that just got the song
+    void SendSongDetailsAndFiles(IDuetLink client)
+    {
+        // The snapshot carries most song details, but not the custom ini settings, so send them all
+        Dictionary<string, object> songInfo = new Dictionary<string, object>();
+        foreach (KeyValuePair<string, string> field in m_song.ReadSongInfo())
+            songInfo[field.Key] = field.Value;
+        client.Send(Message("songinfo", "fields", songInfo));
+
+        // Offer the song's files; the joiner asks for the ones it doesn't already have from an earlier session
+        DuetFileSender sender;
+        if (m_fileSenders.TryGetValue(client, out sender))
+        {
+            sender.Close();     // Files of a song that's no longer open
+            m_fileSenders.Remove(client);
+        }
+
+        Dictionary<string, string> offered = new Dictionary<string, string>();
+        List<object> files = new List<object>();
+        List<DuetFileEntry> entries = DuetFiles.Describe(m_song.GetSongFilePaths(), offered);
+        // Videos last, so the audio and everything else arrive first and charting can start
+        entries.Sort((a, b) => DuetFiles.IsVideoName(a.name).CompareTo(DuetFiles.IsVideoName(b.name)));
+        List<string> tooBig = new List<string>();
+        entries = DuetFiles.WithinLimits(entries, DuetFiles.MaxSongBytes, tooBig);
+        if (tooBig.Count > 0)
+            Log("Not sharing " + string.Join(", ", tooBig.ToArray()) + ": a song's files can't add up to more than 4 GB");
+        foreach (DuetFileEntry entry in entries)
+            files.Add(DuetFiles.ToJson(entry));
+        m_offeredFiles[client] = offered;
+        client.Send(Message("files", "files", files));
+    }
+
+    // The host opened a different song, so everyone switches to it, audio and all
+    void SendNewSongIfChanged()
+    {
+        if (m_song.songNumber == m_songNumber || m_song.isBusy)
+            return;
+
+        m_songNumber = m_song.songNumber;
+        m_knownSongInfo = null;
+        m_songFilesSignature = null;    // The new song's files are sent with it; only later changes need sending again
+        ++m_songFilesScanNumber;
+
+        // Edits made before this were made to the old song. Numbering moves on so they're recognised and turned away.
+        // Not for the chart recovered after a crash: those who brought it back joined with it, and edit it already.
+        List<IDuetLink> recipients = m_joinedBeforeRecovery ?? new List<IDuetLink>(m_joinedClients);
+        if (m_joinedBeforeRecovery == null)
+        {
+            ++lastSeq;
+            m_firstSeqOfSong = lastSeq;
+            Log("Sharing the newly opened chart with everyone");
+        }
+        m_joinedBeforeRecovery = null;
+
+        DuetSongSnapshot snapshot = m_song.TakeSnapshot();
+        foreach (IDuetLink client in recipients)
+        {
+            if (client.isClosed || !m_joinedClients.Contains(client))
+                continue;
+
+            Dictionary<string, object> message = SnapshotMessage("newsong", snapshot);
+            message["seq"] = (double)lastSeq;
+            client.Send(message);
+            SendSongDetailsAndFiles(client);
+        }
+        m_songFilesSignature = null;     // The new song's files went out with it; start comparing from here
+    }
+
+    // The host added, swapped or removed audio (or other song files) with people already in: send them the new set,
+    // as when joining, rather than only to whoever joins next
+    // Looking through the song's folder means reading the disk, which can take a while (a slow drive, OneDrive), so it's
+    // done on another thread and the editor never waits for it
+    string m_songFilesSignature;
+    double m_songFilesCheckedAt = double.MinValue;
+    const double SongFilesCheckSeconds = 1.5;
+    readonly object m_scanLock = new object();
+    string m_scannedSignature;      // Finished by the background scan, waiting to be compared
+    int m_scannedNumber;
+    bool m_scanning;
+    int m_songFilesScanNumber;      // Moves on with each new song, so a scan of the old one is ignored
+
+    void SendSongFilesIfChanged()
+    {
+        if (m_song.isBusy)
+            return;
+
+        string signature = null;
+        bool scanning;
+        lock (m_scanLock)
+        {
+            if (m_scannedSignature != null && m_scannedNumber == m_songFilesScanNumber)
+                signature = m_scannedSignature;
+            m_scannedSignature = null;
+            scanning = m_scanning;
+        }
+
+        if (!scanning && clockSeconds - m_songFilesCheckedAt >= SongFilesCheckSeconds)
+            StartSongFilesScan();
+
+        if (signature == null)
+            return;
+        if (m_songFilesSignature == null || signature == m_songFilesSignature)
+        {
+            m_songFilesSignature = signature;
+            return;
+        }
+        m_songFilesSignature = signature;
+
+        Dictionary<string, object> audio = AudioJson(m_song.GetAudioFileNames());
+        int sentTo = 0;
+        foreach (IDuetLink client in new List<IDuetLink>(m_joinedClients))
+        {
+            if (client.isClosed)
+                continue;
+            client.Send(Message("songaudio", "audio", audio));
+            SendSongDetailsAndFiles(client);
+            ++sentTo;
+        }
+        if (sentTo > 0)
+            Log("The song's audio or files changed, so they were sent to everyone again");
+    }
+
+    void StartSongFilesScan()
+    {
+        m_songFilesCheckedAt = clockSeconds;
+
+        // Read from the song here, on the main thread; only the disk work happens on the other one
+        List<string> parts = new List<string>();
+        foreach (KeyValuePair<Song.AudioInstrument, string> pair in m_song.GetAudioFileNames())
+            parts.Add(pair.Key + "=" + pair.Value);
+        string folder;
+        List<string> audio;
+        m_song.GetSongFileSources(out folder, out audio);
+        audio = audio != null ? new List<string>(audio) : new List<string>();
+        int number = m_songFilesScanNumber;
+
+        lock (m_scanLock)
+            m_scanning = true;
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            string signature = null;
+            try
+            {
+                signature = SongFilesSignature(parts, DuetFiles.FindSongFiles(folder, audio));
+            }
+            catch (Exception) { }
+            lock (m_scanLock)
+            {
+                m_scanning = false;
+                m_scannedSignature = signature;
+                m_scannedNumber = number;
+            }
+        });
+    }
+
+    // song.ini is left out: saving the chart rewrites it, and its contents already reach everyone live with the song's
+    // details, so a save used to send everyone the whole song (audio and all) again, holding up the edits behind it
+    static string SongFilesSignature(List<string> parts, List<string> paths)
+    {
+        foreach (string path in paths)
+        {
+            if (string.Equals(Path.GetFileName(path), "song.ini", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string part = path;
+            try
+            {
+                FileInfo info = new FileInfo(path);
+                if (info.Exists)
+                    part += "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
+            }
+            catch (Exception) { }
+            parts.Add(part);
+        }
+        parts.Sort(StringComparer.Ordinal);
+        return string.Join("\n", parts.ToArray());
+    }
+
+    static Dictionary<string, object> AudioJson(Dictionary<Song.AudioInstrument, string> fileNames)
+    {
+        Dictionary<string, object> audio = new Dictionary<string, object>();
+        foreach (KeyValuePair<Song.AudioInstrument, string> pair in fileNames)
+            audio[pair.Key.ToString()] = pair.Value;
+        return audio;
+    }
+
+    static Dictionary<Song.AudioInstrument, string> ReadAudioJson(Dictionary<string, object> audio)
+    {
+        Dictionary<Song.AudioInstrument, string> fileNames = new Dictionary<Song.AudioInstrument, string>();
+        if (audio == null)
+            return fileNames;
+        foreach (KeyValuePair<string, object> pair in audio)
+        {
+            Song.AudioInstrument instrument;
+            if (pair.Value is string && Enum.TryParse(pair.Key, out instrument))
+                fileNames[instrument] = (string)pair.Value;
+        }
+        return fileNames;
+    }
+
+    // Lets everyone who was waiting for the recovered chart carry on joining, or start over if its sender left
+    void ReleaseWaitingForChart()
+    {
+        foreach (KeyValuePair<IDuetLink, Dictionary<string, object>> waiting in m_waitingForChart)
+        {
+            if (!waiting.Key.isClosed)
+                m_heldMessages[waiting.Key] = waiting.Value;
+        }
+        m_waitingForChart.Clear();
+    }
+
     void UpdateHost()
     {
         if (m_listener.error != null)
@@ -509,11 +850,18 @@ public class DuetSession
                     m_fileSenders.Remove(client);
                 }
 
+                if (client == m_recoverySource)
+                {
+                    m_recoverySource = null;
+                    ReleaseWaitingForChart();   // Somebody else will be asked instead
+                }
+
                 if (m_joinedClients.Remove(client))
                 {
                     DuetUser user = users.Find(u => u.id == client.id);
                     users.Remove(user);
                     presences.Remove(client.id);
+                    selections.Remove(client.id);
                     Log((user != null ? user.name : "Someone") + " left (" + client.closeReason + ")");
                     BroadcastUsers();
                 }
@@ -533,12 +881,14 @@ public class DuetSession
 
             // Cursors and chat keep going even while the song is busy
             string type = DuetJson.GetString(message, "type");
-            if (type == "presence" || type == "chat")
+            if (type == "presence" || type == "selection" || type == "chat")
             {
                 if (m_joinedClients.Contains(client))
                 {
                     if (type == "presence")
                         RelayPresence(client, message);
+                    else if (type == "selection")
+                        RelaySelection(client, message);
                     else
                         RelayChat(client, message);
                 }
@@ -570,12 +920,23 @@ public class DuetSession
         string type = DuetJson.GetString(message, "type");
         bool joined = m_joinedClients.Contains(client);
 
+        if (type == "chart" && !joined && client == m_recoverySource && m_awaitingRecoveryChart)
+        {
+            m_awaitingRecoveryChart = false;
+            m_recoverySource = null;
+            m_joinedBeforeRecovery = new List<IDuetLink>(m_joinedClients);
+            m_song.LoadRecoveredChart(DuetJson.GetString(message, "chart", string.Empty));
+            Log("Got the latest chart back from the session. Everything up to the crash is here.");
+            ReleaseWaitingForChart();
+            return;
+        }
+
         if (type == "hello" && !joined)
         {
             int protocol = (int)DuetJson.GetNumber(message, "protocol");
             if (protocol != ProtocolVersion)
             {
-                client.Send(Message("rejected", "reason", string.Format("Version mismatch: the host has Duet Mode version {0} and you have version {1}. You both need the same build.", ProtocolVersion, protocol)));
+                client.Send(Message("rejected", "reason", string.Format("Version mismatch: the host has Collab Mode version {0} and you have version {1}. You both need the same build.", ProtocolVersion, protocol)));
                 client.CloseAfterSending("Version mismatch");
                 return;
             }
@@ -603,7 +964,10 @@ public class DuetSession
                 return;
             }
 
-            if (isLocked)
+            object recover;
+            bool recovering = message.TryGetValue("recover", out recover) && recover is bool && (bool)recover;
+            bool returning = m_rejoinTokens.Contains(DuetJson.GetString(message, "rejoin", string.Empty)) || (m_restartedAfterCrash && recovering);
+            if (isLocked && !returning)
             {
                 client.Send(Message("rejected", "reason", "The host has locked this session, so nobody new can join right now."));
                 client.CloseAfterSending("Session locked");
@@ -619,29 +983,44 @@ public class DuetSession
                 return;
             }
 
+            // Back after a crash: the first returning joiner sends their chart before joining, and the rest wait for it
+            if (m_awaitingRecoveryChart && recovering)
+            {
+                if (m_waitingForChart.Count >= MaxWaitingConnections)
+                {
+                    client.Close("Too many people connecting at once");
+                    return;
+                }
+
+                m_waitingForChart.Add(new KeyValuePair<IDuetLink, Dictionary<string, object>>(client, message));
+                if (m_recoverySource == null)
+                {
+                    m_recoverySource = client;
+                    client.Send(Message("sendchart"));
+                }
+                return;
+            }
+
             client.id = m_nextUserId++;
-            DuetUser user = new DuetUser { id = client.id, name = UniqueName(CleanName(DuetJson.GetString(message, "name", "Charter"))) };
+            DuetUser user = new DuetUser { id = client.id, name = UniqueName(CleanName(DuetJson.GetString(message, "name", "Charter"))), build = CleanBuild(DuetJson.GetString(message, "build", string.Empty)) };
+            WarnIfOtherBuild(user.name, user.build);
             users.Add(user);
             m_joinedClients.Add(client);
+            string token = DuetJson.GetString(message, "rejoin", string.Empty);
+            if (!m_rejoinTokens.Contains(token))
+            {
+                token = NewRejoinToken();
+                m_rejoinTokens.Add(token);
+            }
 
             Dictionary<string, object> welcome = SnapshotMessage("welcome", m_song.TakeSnapshot());
             welcome["you"] = (double)client.id;
+            welcome["rejoin"] = token;
             welcome["users"] = UsersJson();
+            welcome["seq"] = (double)lastSeq;
+            welcome["build"] = m_build;
             client.Send(welcome);
-
-            // The snapshot carries most song details, but not the custom ini settings, so send them all
-            Dictionary<string, object> songInfo = new Dictionary<string, object>();
-            foreach (KeyValuePair<string, string> field in m_song.ReadSongInfo())
-                songInfo[field.Key] = field.Value;
-            client.Send(Message("songinfo", "fields", songInfo));
-
-            // Offer the song's files; the joiner asks for the ones it doesn't already have from an earlier session
-            Dictionary<string, string> offered = new Dictionary<string, string>();
-            List<object> files = new List<object>();
-            foreach (DuetFileEntry entry in DuetFiles.Describe(m_song.GetSongFilePaths(), offered))
-                files.Add(DuetFiles.ToJson(entry));
-            m_offeredFiles[client] = offered;
-            client.Send(Message("files", "files", files));
+            SendSongDetailsAndFiles(client);
 
             // Show the newcomer where everyone already is
             if (m_lastSentPresence != null)
@@ -651,6 +1030,18 @@ public class DuetSession
                 client.Send(hostPresence);
             }
             foreach (KeyValuePair<int, DuetPresence> pair in presences)
+            {
+                Dictionary<string, object> other = pair.Value.ToJson();
+                other["user"] = (double)pair.Key;
+                client.Send(other);
+            }
+            if (m_localSelection != null)
+            {
+                Dictionary<string, object> hostSelection = m_localSelection.ToJson();
+                hostSelection["user"] = (double)HostUserId;
+                client.Send(hostSelection);
+            }
+            foreach (KeyValuePair<int, DuetSelection> pair in selections)
             {
                 Dictionary<string, object> other = pair.Value.ToJson();
                 other["user"] = (double)pair.Key;
@@ -674,6 +1065,13 @@ public class DuetSession
             case "edit":
                 {
                     double editId = DuetJson.GetNumber(message, "id");
+                    if (DuetJson.GetNumber(message, "basedOn") < m_firstSeqOfSong)
+                    {
+                        // Made to the song that was open before. The joiner's newsong is on its way.
+                        client.Send(Message("nack", "id", editId, "reason", "made to the previous song", "oldsong", true));
+                        break;
+                    }
+
                     List<SongEditChange> changes = DuetSerialization.ChangesFromJson(DuetJson.GetArray(message, "changes"));
 
                     string failure;
@@ -724,7 +1122,44 @@ public class DuetSession
                         other.Send(message);
                 }
                 break;
+
+            case "rename":
+                RenameUser(client.id, DuetJson.GetString(message, "name", string.Empty));
+                break;
         }
+    }
+
+    /// <summary>
+    /// Changes your name for everyone in the session, straight away. The host keeps names unique, as when joining.
+    /// </summary>
+    public void Rename(string name)
+    {
+        string clean = CleanName(name);
+        if (clean == m_username)
+            return;
+
+        m_username = clean;
+        if (role == Role.Host)
+            RenameUser(HostUserId, clean);
+        else if (m_host != null && state == State.Connected)
+            m_host.Send(Message("rename", "name", clean));
+    }
+
+    void RenameUser(int userId, string name)
+    {
+        DuetUser user = users.Find(u => u.id == userId);
+        if (user == null)
+            return;
+
+        string unique = UniqueName(CleanName(name), userId);
+        if (unique == user.name)
+            return;
+
+        Log(user.name + " is now called " + unique);
+        user.name = unique;
+        if (userId == HostUserId)
+            m_username = unique;
+        BroadcastUsers();
     }
 
     void Reject(IDuetLink client, string reason, string logLine)
@@ -752,6 +1187,7 @@ public class DuetSession
                 m_joinedClients.Remove(client);
                 users.RemoveAll(u => u.id == userId);
                 presences.Remove(userId);
+                selections.Remove(userId);
                 BroadcastUsers();
                 return;
             }
@@ -769,6 +1205,21 @@ public class DuetSession
         BroadcastChat(client.id, name, text, client);
     }
 
+    void RelaySelection(IDuetLink client, Dictionary<string, object> message)
+    {
+        // Passed on as it was understood, so nobody can send the others more than the limit
+        DuetSelection selection = DuetSelection.FromJson(message);
+        selections[client.id] = selection;
+
+        Dictionary<string, object> relayed = selection.ToJson();
+        relayed["user"] = (double)client.id;
+        foreach (IDuetLink other in m_joinedClients)
+        {
+            if (other != client)
+                other.Send(relayed);
+        }
+    }
+
     void RelayPresence(IDuetLink client, Dictionary<string, object> message)
     {
         presences[client.id] = DuetPresence.FromJson(message);
@@ -781,10 +1232,10 @@ public class DuetSession
         }
     }
 
-    string UniqueName(string name)
+    string UniqueName(string name, int exceptUserId = -1)
     {
         string unique = name;
-        for (int n = 2; users.Exists(u => u.name == unique); ++n)
+        for (int n = 2; users.Exists(u => u.name == unique && u.id != exceptUserId); ++n)
             unique = name + " " + n;
         return unique;
     }
@@ -812,9 +1263,7 @@ public class DuetSession
 
     Dictionary<string, object> SnapshotMessage(string type, DuetSongSnapshot snapshot)
     {
-        Dictionary<string, object> audio = new Dictionary<string, object>();
-        foreach (KeyValuePair<Song.AudioInstrument, string> pair in snapshot.audioFileNames)
-            audio[pair.Key.ToString()] = pair.Value;
+        Dictionary<string, object> audio = AudioJson(snapshot.audioFileNames);
 
         return Message(type,
             "seq", (double)lastSeq,
@@ -826,7 +1275,7 @@ public class DuetSession
     {
         List<object> list = new List<object>();
         foreach (DuetUser user in users)
-            list.Add(Message("user", "id", (double)user.id, "name", user.name));
+            list.Add(Message("user", "id", (double)user.id, "name", user.name, "build", user.build));
         return list;
     }
 
@@ -836,15 +1285,38 @@ public class DuetSession
 
     void UpdateClient()
     {
+        if (state == State.HostLost)
+        {
+            if (m_connector == null)
+            {
+                if (clockSeconds < m_nextReconnect)
+                    return;
+                m_connector = reconnect();
+            }
+            state = State.Connecting;
+        }
+
         if (state == State.Connecting)
         {
             IDuetLink link;
             string error;
             if (!m_connector.TryFinish(out link, out error))
+            {
+                if (m_recovering)
+                    state = State.HostLost;     // Still shown as waiting for the host
                 return;
+            }
 
             if (link == null)
             {
+                if (m_recovering)
+                {
+                    // Not back yet. Try again in a moment.
+                    m_connector = null;
+                    m_nextReconnect = clockSeconds + ReconnectEverySeconds;
+                    state = State.HostLost;
+                    return;
+                }
                 End("Couldn't connect: " + error);
                 return;
             }
@@ -852,13 +1324,17 @@ public class DuetSession
             m_host = link;
             m_connector = null;
             state = State.Joining;
-            Dictionary<string, object> hello = Message("hello", "protocol", (double)ProtocolVersion, "name", m_username);
+            Dictionary<string, object> hello = Message("hello", "protocol", (double)ProtocolVersion, "name", m_username, "build", m_build);
             if (m_joinCode != null)
                 hello["room"] = m_joinCode;
             if (m_joinPassword != null)
                 hello["password"] = m_joinPassword;
+            if (m_recovering)
+                hello["recover"] = true;
+            if (!string.IsNullOrEmpty(rejoinToken))
+                hello["rejoin"] = rejoinToken;
             m_host.Send(hello);
-            Log("Connected, waiting for the host's chart");
+            Log(m_recovering ? "Reached the host again" : "Connected, waiting for the host's chart");
         }
 
         while (state != State.Ended)
@@ -881,6 +1357,15 @@ public class DuetSession
                 int userId = (int)DuetJson.GetNumber(message, "user", -1);
                 if (userId >= 0 && userId != localUserId && users.Exists(u => u.id == userId))
                     presences[userId] = DuetPresence.FromJson(message);
+                continue;
+            }
+            if (type == "selection")
+            {
+                // Kept even before the user list says who this is, since a selection is only sent when it changes.
+                // The user list clears out anyone who isn't there.
+                int userId = (int)DuetJson.GetNumber(message, "user", -1);
+                if (userId >= 0 && userId != localUserId && (selections.ContainsKey(userId) || selections.Count < DuetRooms.MaxMembers))
+                    selections[userId] = DuetSelection.FromJson(message);
                 continue;
             }
             if (type == "chat")
@@ -910,26 +1395,72 @@ public class DuetSession
 
         if (state != State.Ended && m_host.isClosed && m_heldHostMessage == null)
         {
-            End("Disconnected from host: " + m_host.closeReason);
+            // Gone without ending the session, most likely a crash: hold on to the chart and wait for them
+            if (!m_endedByHost && hasReceivedSong && reconnect != null)
+                LoseHost(m_host.closeReason);
+            else
+                End("Disconnected from host: " + m_host.closeReason);
         }
+    }
+
+    void LoseHost(string reason)
+    {
+        if (!m_recovering)
+        {
+            m_hostLostAt = clockSeconds;
+            Log("The host disconnected (" + reason + "). Don't leave: you'll be reconnected as soon as they're back.");
+        }
+
+        state = State.HostLost;
+        m_nextReconnect = clockSeconds + (m_recovering ? ReconnectEverySeconds : 1);
+        m_recovering = true;
+        m_heldHostMessage = null;
+        m_awaitingSnapshot = false;
+        m_unacknowledgedEdits.Clear();
+        presences.Clear();
+        selections.Clear();
+        if (songFiles != null && !songFiles.isComplete)
+            songFiles.Close();
     }
 
     void HandleClientMessage(Dictionary<string, object> message)
     {
         switch (DuetJson.GetString(message, "type"))
         {
+            case "ended":
+                m_endedByHost = true;
+                End(DuetJson.GetString(message, "reason", "The host ended the session"));
+                break;
+
+            case "sendchart":
+                // The host is back after a crash and needs the chart, which has everything up to then
+                if (m_recovering)
+                {
+                    m_host.Send(Message("chart", "chart", m_song.TakeSnapshot().chartText));
+                    Log("Sending the host the latest chart");
+                }
+                break;
+
             case "rejected":
                 End(DuetJson.GetString(message, "reason", "The host refused the connection"));
                 break;
 
             case "welcome":
-                localUserId = (int)DuetJson.GetNumber(message, "you");
-                LoadSnapshot(message, false);
-                hasReceivedSong = true;
-                ReadUsers(message);
-                state = State.Connected;
-                Log("Joined. You now have the host's chart.");
-                break;
+                {
+                    bool back = m_recovering && hasReceivedSong;
+                    localUserId = (int)DuetJson.GetNumber(message, "you");
+                    rejoinToken = DuetJson.GetString(message, "rejoin", rejoinToken);
+                    lastSeq = (int)DuetJson.GetNumber(message, "seq", lastSeq);
+                    LoadSnapshot(message, back);    // Coming back keeps the audio already here, and where you were
+                    hasReceivedSong = true;
+                    m_recovering = false;
+                    ReadUsers(message);
+                    state = State.Connected;
+                    Log(back ? "The host is back. Carry on!" : "Joined. You now have the host's chart.");
+                    if (!back)
+                        WarnIfOtherBuild("The host", DuetJson.GetString(message, "build", string.Empty));
+                    break;
+                }
 
             case "users":
                 ReadUsers(message);
@@ -942,6 +1473,12 @@ public class DuetSession
                 break;
 
             case "nack":
+                object oldSong;
+                if (message.TryGetValue("oldsong", out oldSong) && oldSong is bool && (bool)oldSong)
+                {
+                    m_unacknowledgedEdits.Remove((int)DuetJson.GetNumber(message, "id"));
+                    break;  // The new song replaces it anyway
+                }
                 RequestResync("The host couldn't apply one of your edits because it clashed with another edit. Getting a fresh copy.");
                 break;
 
@@ -964,6 +1501,19 @@ public class DuetSession
                     break;
                 }
 
+            case "newsong":
+                // A whole new song, so its own audio and files come next, as when joining
+                lastSeq = (int)DuetJson.GetNumber(message, "seq", lastSeq);
+                LoadSnapshot(message, false);
+                m_awaitingSnapshot = false;
+                m_unacknowledgedEdits.Clear();
+                m_songFilesUsed = false;
+                m_songVideoUsed = false;
+                if (songVideoReceived != null)
+                    songVideoReceived(null);    // The old song's video doesn't go with the new chart
+                Log("The host opened another chart. You now have it.");
+                break;
+
             case "snapshot":
                 LoadSnapshot(message, true);
                 m_awaitingSnapshot = false;
@@ -973,6 +1523,12 @@ public class DuetSession
 
             case "songinfo":
                 ApplySongInfo(message);
+                break;
+
+            case "songaudio":
+                // The host changed the audio mid-session; the files that follow fill these stems
+                m_song.SetAudioFileNames(ReadAudioJson(DuetJson.GetObject(message, "audio")));
+                Log("The host changed the song's audio. Getting it now.");
                 break;
 
             case "files":
@@ -986,10 +1542,19 @@ public class DuetSession
                             entries.Add(entry);
                     }
 
+                    // Zip bomb guard: no more than 4 GB per song, nor downloaded over the whole session
+                    List<string> refused = new List<string>();
+                    entries = DuetFiles.WithinLimits(entries, DuetFiles.MaxSongBytes - m_downloadedBytes, refused);
+                    if (refused.Count > 0)
+                        Log("Didn't download " + string.Join(", ", refused.ToArray()) + ": over the 4 GB limit for song files");
+
                     if (songFiles != null)
                         songFiles.Close();
                     songFiles = new DuetFileReceiver();
+                    m_songFilesUsed = false;    // A new set (on joining, a new song, or the host changing the audio)
+                    m_songVideoUsed = false;
                     List<string> wanted = songFiles.Start(entries);
+                    m_downloadedBytes += songFiles.totalBytes;
 
                     List<object> names = new List<object>();
                     foreach (string name in wanted)
@@ -1037,18 +1602,39 @@ public class DuetSession
     }
 
     bool m_songFilesUsed = false;
+    long m_downloadedBytes = 0;     // Asked of the host so far this session, held to DuetFiles.MaxSongBytes
+    bool m_songVideoUsed = false;
+
+    /// <summary>
+    /// Joiners: the song's video arrived (its path), or the song changed and there's none yet (null). The video is
+    /// kept apart from the other files, so it's handed over on its own.
+    /// </summary>
+    public static event Action<string> songVideoReceived;
 
     void CheckSongFilesDone()
     {
-        if (m_songFilesUsed || songFiles == null || !songFiles.isComplete)
+        if (songFiles == null)
             return;
 
-        m_songFilesUsed = true;
-        m_song.UseSongFiles(songFiles.localPaths);
-        if (songFiles.failed.Count > 0)
-            Log("Couldn't get " + string.Join(", ", songFiles.failed.ToArray()) + " from the host");
-        else if (songFiles.totalBytes > 0)
-            Log("Got all the song's files");
+        // Audio and the rest first; the video, sent last, follows when it's here
+        if (!m_songFilesUsed && songFiles.isCompleteExceptVideo)
+        {
+            m_songFilesUsed = true;
+            m_song.UseSongFiles(songFiles.localPaths);
+        }
+
+        if (m_songFilesUsed && !m_songVideoUsed && songFiles.isComplete)
+        {
+            m_songVideoUsed = true;
+            string video = songFiles.videoPath;
+            if (video != null && songVideoReceived != null)
+                songVideoReceived(video);
+
+            if (songFiles.failed.Count > 0)
+                Log("Couldn't get " + string.Join(", ", songFiles.failed.ToArray()) + " from the host");
+            else if (songFiles.totalBytes > 0)
+                Log("Got all the song's files");
+        }
     }
 
     static string MegaBytes(long bytes)
@@ -1061,16 +1647,8 @@ public class DuetSession
         DuetSongSnapshot snapshot = new DuetSongSnapshot();
         snapshot.chartText = DuetJson.GetString(message, "chart", string.Empty);
 
-        Dictionary<string, object> audio = DuetJson.GetObject(message, "audio");
-        if (audio != null)
-        {
-            foreach (KeyValuePair<string, object> pair in audio)
-            {
-                Song.AudioInstrument instrument;
-                if (pair.Value is string && Enum.TryParse(pair.Key, out instrument))
-                    snapshot.audioFileNames[instrument] = (string)pair.Value;
-            }
-        }
+        foreach (KeyValuePair<Song.AudioInstrument, string> pair in ReadAudioJson(DuetJson.GetObject(message, "audio")))
+            snapshot.audioFileNames[pair.Key] = pair.Value;
 
         lastSeq = (int)DuetJson.GetNumber(message, "seq");
         m_song.LoadSnapshot(snapshot, isResync);
@@ -1084,8 +1662,13 @@ public class DuetSession
         {
             Dictionary<string, object> user = item as Dictionary<string, object>;
             if (user != null)
-                users.Add(new DuetUser { id = (int)DuetJson.GetNumber(user, "id"), name = CleanName(DuetJson.GetString(user, "name", "Charter")) });
+                users.Add(new DuetUser { id = (int)DuetJson.GetNumber(user, "id"), name = CleanName(DuetJson.GetString(user, "name", "Charter")), build = CleanBuild(DuetJson.GetString(user, "build", string.Empty)) });
         }
+
+        // The host may have numbered our name to keep it unique
+        DuetUser me = users.Find(u => u.id == localUserId);
+        if (me != null)
+            m_username = me.name;
 
         List<int> gone = new List<int>();
         foreach (int id in presences.Keys)
@@ -1093,8 +1676,16 @@ public class DuetSession
             if (!users.Exists(u => u.id == id))
                 gone.Add(id);
         }
+        foreach (int id in selections.Keys)
+        {
+            if (!users.Exists(u => u.id == id) && !gone.Contains(id))
+                gone.Add(id);
+        }
         foreach (int id in gone)
+        {
             presences.Remove(id);
+            selections.Remove(id);
+        }
     }
 
     #endregion
@@ -1117,9 +1708,22 @@ public class DuetSession
         if (m_listener != null)
             m_listener.Stop();
 
+        // Joiners are told, so they know it ended on purpose and don't wait for the host to come back
         foreach (IDuetLink client in m_clients)
-            client.Close("The host ended the session");
+        {
+            if (m_joinedClients.Contains(client))
+            {
+                client.Send(Message("ended", "reason", "The host ended the session"));
+                client.CloseAfterSending("The host ended the session");
+            }
+            else
+            {
+                client.Close("The host ended the session");
+            }
+        }
         m_clients.Clear();
+        m_waitingForChart.Clear();
+        m_recoverySource = null;
         m_joinedClients.Clear();
         m_waitingSince.Clear();
 
@@ -1133,8 +1737,45 @@ public class DuetSession
 
         if (m_host != null)
             m_host.Close(reason);
-        else if (m_connector != null)
-            m_connector.Cancel();
+        if (m_connector != null)
+            m_connector.Cancel();   // Also while trying to get back to a host that vanished
+    }
+
+    // Builds come from other people's computers, so keep them to one short line
+    static string CleanBuild(string build)
+    {
+        string clean = CleanChat(build ?? string.Empty).Replace("<", string.Empty).Replace(">", string.Empty);    // Shown as rich text
+        return clean.Length > MaxBuildLength ? clean.Substring(0, MaxBuildLength).Trim() : clean;
+    }
+
+    /// <summary>This computer's build, as the others in the session see it.</summary>
+    public string localBuild { get { return m_build; } }
+
+    /// <summary>
+    /// True when this person is on a different build from this computer. A build too old to say which it is
+    /// (the Collab protocol still matched, or it couldn't have joined) counts as different too, unless this one
+    /// can't say either.
+    /// </summary>
+    public bool IsOnOtherBuild(DuetUser user)
+    {
+        if (user == null || user.id == localUserId || string.IsNullOrEmpty(m_build))
+            return false;
+        return user.build != m_build;
+    }
+
+    /// <summary>Everyone in the session on a different build from this computer.</summary>
+    public List<DuetUser> UsersOnOtherBuilds()
+    {
+        return users.FindAll(IsOnOtherBuild);
+    }
+
+    void WarnIfOtherBuild(string who, string theirBuild)
+    {
+        if (string.IsNullOrEmpty(m_build) || theirBuild == m_build)
+            return;     // Same download, or this one can't say which it is
+
+        Log(string.Format("Warning: {0} is on a different BetterMoonscraper build ({1}, you have {2}). Use the same download to avoid crashes.",
+            who, theirBuild.Length > 0 ? theirBuild : "an older one", m_build));
     }
 
     void Log(string line)

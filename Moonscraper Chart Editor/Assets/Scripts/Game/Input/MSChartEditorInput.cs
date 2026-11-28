@@ -151,6 +151,18 @@ public enum MSChartEditorInputActions
     DuetToggleWindow,
     DuetChat,
     DuetHideChat,
+
+    PatternBlueprints,
+    PatternBlueprintPaste,
+
+    PreviewMode,
+    ResetMenuPositions,
+
+    EqualSpacing,
+
+    FpsCounter,
+
+    MetricModulation,
 }
 
 public static class MSChartEditorInput

@@ -83,12 +83,47 @@ public static class DuetFiles
 
     // Audio, images, video and song.ini: the only kinds of file sent or accepted, so a host can't drop a program
     // or anything else onto a joiner's computer
+    static readonly HashSet<string> s_videoExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".webm", ".avi", ".mkv", ".mov",
+    };
+
+    // Videos are sent last and don't hold up the rest: they're often hundreds of MB, and charting can start without one
+    public static bool IsVideoName(string name)
+    {
+        return s_videoExtensions.Contains(Path.GetExtension(name));
+    }
+
     public static bool IsSongFileName(string name)
     {
         return s_songFileExtensions.Contains(Path.GetExtension(name)) || string.Equals(name, "song.ini", StringComparison.OrdinalIgnoreCase);
     }
 
     public const long MaxFileBytes = 4L * 1024 * 1024 * 1024;
+    public const long MaxSongBytes = 4L * 1024 * 1024 * 1024;   // All of a song's files together, so a host can't fill a joiner's disk
+    public const int MaxSongFiles = 64;
+
+    /// <summary>
+    /// Keeps the entries, in order, while they add up to no more than MaxSongBytes and MaxSongFiles (and
+    /// allowedBytes, what's left of the session's allowance); the names of the rest go in skipped.
+    /// </summary>
+    public static List<DuetFileEntry> WithinLimits(List<DuetFileEntry> entries, long allowedBytes, List<string> skipped)
+    {
+        long limit = Math.Min(MaxSongBytes, allowedBytes);
+        List<DuetFileEntry> kept = new List<DuetFileEntry>();
+        long total = 0;
+        foreach (DuetFileEntry entry in entries)
+        {
+            if (kept.Count >= MaxSongFiles || entry.size > limit - total)
+            {
+                skipped.Add(entry.name);
+                continue;
+            }
+            kept.Add(entry);
+            total += entry.size;
+        }
+        return kept;
+    }
 
     public static List<DuetFileEntry> Describe(List<string> paths, Dictionary<string, string> nameToPath)
     {
@@ -240,6 +275,34 @@ public class DuetFileReceiver
     public long totalBytes { get; private set; }     // Of the files being sent, not the reused ones
     public long receivedBytes { get; private set; }
     public bool isComplete { get { return m_pending.Count == 0; } }
+
+    // Everything but the video, which is sent last
+    public bool isCompleteExceptVideo
+    {
+        get
+        {
+            foreach (string name in m_pending)
+            {
+                if (!DuetFiles.IsVideoName(name))
+                    return false;
+            }
+            return true;
+        }
+    }
+
+    /// <summary>The song's video on this computer once it's here, or null.</summary>
+    public string videoPath
+    {
+        get
+        {
+            foreach (KeyValuePair<string, string> pair in localPaths)
+            {
+                if (DuetFiles.IsVideoName(pair.Key) && !m_pending.Contains(pair.Key))
+                    return pair.Value;
+            }
+            return null;
+        }
+    }
 
     // Returns the names of the files that need sending
     public List<string> Start(List<DuetFileEntry> entries)

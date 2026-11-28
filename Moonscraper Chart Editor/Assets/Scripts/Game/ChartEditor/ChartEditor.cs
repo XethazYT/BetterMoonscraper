@@ -299,8 +299,10 @@ public class ChartEditor : UnitySingleton<ChartEditor>
     {
         if (type == LogType.Exception && !_ignoreExceptions)
         {
-            string message = string.Format("Moonscraper Chart Editor has encounted an unexpected error:\n\n{0}\n{1}\nPlease report \"AppData\\LocalLow\\FireFox Dev\\Moonscraper Chart Editor\\output_log.txt\" to your local Moonscraper developer at your earliest convienance.\n\nAttempt to continue?", condition, stackTrace);
-            NativeMessageBox.Result result = NativeMessageBox.Show(message, "Oops", NativeMessageBox.Type.YesNo, windowHandleManager.nativeWindow);
+            string message = string.Format("BetterMoonscraper has encountered an unexpected error:\n\n{0}\n{1}\nPlease send \"AppData\\LocalLow\\BetterMoonscraper\\BetterMoonscraper\\output_log.txt\" and the newest file in its Collab Logs folder to the BetterMoonscraper developer.\n\nAttempt to continue?", condition, stackTrace);
+            NativeMessageBox.Result result;
+            using (DuetKeepAlive.WhileBlocked())     // Keeps a Collab room connected while the box is open
+                result = NativeMessageBox.Show(message, "Oops", NativeMessageBox.Type.YesNo, windowHandleManager.nativeWindow);
 
             switch (result)
             {
@@ -340,8 +342,67 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         Debug.Log("Triggered force-quit of application");
     }
 
+    // Shutting down sometimes hung (audio, controller input, online rooms or a save that never finished), which left
+    // BetterMoonscraper running in the background with no window. Saving and closing normally take well under a
+    // second; if the process is still alive this long after quitting began, it ends itself.
+    const int QuitWatchdogMilliseconds = 10000;
+
+    void StartQuitWatchdog()
+    {
+        System.Threading.Thread watchdog = new System.Threading.Thread(() =>
+        {
+            System.Threading.Thread.Sleep(QuitWatchdogMilliseconds);
+            // Never in the middle of writing a chart: give a save up to another minute to finish
+            for (int waited = 0; isSaving && waited < 60000; waited += 250)
+                System.Threading.Thread.Sleep(250);
+            try
+            {
+                Debug.LogWarning("Still running " + QuitWatchdogMilliseconds / 1000 + " s after quitting, so ending the process");
+            }
+            catch { }
+            System.Diagnostics.Process.GetCurrentProcess().Kill();
+        });
+        watchdog.IsBackground = true;
+        watchdog.Name = "Quit watchdog";
+        watchdog.Start();
+
+        StartOutsideQuitWatchdog();
+    }
+
+    // The thread above dies with the rest of the C# side once Unity unloads it, so a hang after that (in native
+    // audio, controller or online code) still left the process running, and Discord kept showing BetterMoonscraper as
+    // open. A hidden PowerShell outside the process holds a handle to it and ends it if it hasn't closed in time.
+    const int OutsideQuitWatchdogSeconds = 30;
+
+    static void StartOutsideQuitWatchdog()
+    {
+        if (Application.platform != RuntimePlatform.WindowsPlayer)
+            return;
+
+        try
+        {
+            int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
+            string script = "$p = Get-Process -Id " + pid + " -ErrorAction SilentlyContinue; "
+                + "if ($p -and -not $p.WaitForExit(" + OutsideQuitWatchdogSeconds * 1000 + ")) { $p.Kill() }";
+            System.Diagnostics.ProcessStartInfo info = new System.Diagnostics.ProcessStartInfo("powershell.exe",
+                "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"" + script + "\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            System.Diagnostics.Process.Start(info);
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("Couldn't start the quit watchdog: " + e.Message);
+        }
+    }
+
     void FinaliseQuit()
     {
+#if !UNITY_EDITOR
+        StartQuitWatchdog();
+#endif
         events.applicationShutdown.Fire();
         Application.logMessageReceived -= HandleException;      // Don't show message box on shutdown, even if we aren't shutting down smoothly. Kinda pointless....
 
@@ -388,6 +449,16 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         return true;
     }
 
+    // Asks about unsaved changes in an in-editor box like the quit one, then runs next unless the user cancels
+    public void EditCheckThen(System.Action next)
+    {
+        if (!DuetPanel.isGuest && isDirty && DuetPanel.AskAboutUnsavedChanges(next))
+            return;
+
+        if (EditCheck())
+            next();
+    }
+
     volatile bool haltThreadForQuit = false;
     volatile bool quittingCheckPassed = false;
     volatile bool didForceQuit = false;
@@ -399,7 +470,7 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         }
 
         if (quittingCheckPassed)
-            return true;
+            return ReadyToQuit();
 
         // Ask inside the editor rather than with a Windows pop-up, which freezes Moonscraper and drops a Duet session
         if (DuetPanel.RequestQuitConfirmation())
@@ -418,7 +489,17 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         }
 
         haltThreadForQuit = false;
-        return result;
+        return result && ReadyToQuit();
+    }
+
+    // The window goes back to its launch size before closing, which takes a few frames; Update asks to quit again
+    static bool ReadyToQuit()
+    {
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+        return WindowFitOnLaunch.ReadyToQuit();
+#else
+        return true;
+#endif
     }
 
     public void EnableMenu(DisplayMenu menu)
@@ -482,14 +563,30 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         });
     }
 
+    /// <summary>
+    /// How far apart notes a second apart are drawn. At 1x and faster the notes keep their 1x spacing (a sped up song
+    /// just scrolls faster). Slower than 1x spreads them out like Moonscraper always did, which makes dense patterns
+    /// easier to chart, unless "Non-Spaced Notes for Slowdown" keeps the 1x spacing there too, for previewing.
+    /// </summary>
+    public static float worldUnitsPerSecond
+    {
+        get
+        {
+            float speed = Mathf.Max(Globals.gameSettings.gameSpeed, 0.01f);
+            if (speed >= 1 || SpeedOptions.nonSpacedSlowdown)
+                return Globals.gameSettings.hyperspeed;
+            return Globals.gameSettings.hyperspeed / speed;
+        }
+    }
+
     public static float WorldYPositionToTime(float worldYPosition)
     {
-        return worldYPosition / (Globals.gameSettings.hyperspeed / Globals.gameSettings.gameSpeed);
+        return worldYPosition / worldUnitsPerSecond;
     }
 
     public static float TimeToWorldYPosition(float time)
     {
-        return time * Globals.gameSettings.hyperspeed / Globals.gameSettings.gameSpeed;
+        return time * worldUnitsPerSecond;
     }
 
     public static float WorldYPosition(SongObject songObject)
@@ -621,9 +718,27 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         if (BlockedForDuetGuest())
             return;
 
-        if (!EditCheck())
-            return;
+        m_newWaiting = true;
+        m_menuAfterNew = null;
+        EditCheckThen(NewChecked);
+    }
 
+    // File > New opens Song Properties too, but only once the new chart exists: not while the unsaved changes box
+    // is still asking, and not at all if that's cancelled
+    bool m_newWaiting;
+    DisplayMenu m_menuAfterNew;
+
+    public void EnableMenuAfterNew(DisplayMenu menu)
+    {
+        if (m_newWaiting)
+            m_menuAfterNew = menu;
+        else
+            EnableMenu(menu);
+    }
+
+    void NewChecked()
+    {
+        m_newWaiting = false;
         while (isSaving);
 
         if (errorManager.HasErrorToDisplay())
@@ -643,6 +758,12 @@ public class ChartEditor : UnitySingleton<ChartEditor>
 
         selectedObjectsManager.currentSelectedObject = null;
         isDirty = true;
+
+        if (m_menuAfterNew != null)
+        {
+            EnableMenu(m_menuAfterNew);
+            m_menuAfterNew = null;
+        }
     }
     /*
     IEnumerator resetLag()
@@ -665,7 +786,7 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         if (!DuetPanel.isGuest)
             return false;
 
-        services.notificationBar.PushNotification("LEAVE THE DUET SESSION FIRST (F10) TO OPEN ANOTHER CHART", 3, true);
+        services.notificationBar.PushNotification("LEAVE THE COLLAB SESSION FIRST (F5) TO OPEN ANOTHER CHART", 3, true);
         return true;
     }
 
@@ -676,7 +797,7 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         if (System.IO.File.Exists(Globals.autosaveLocation))
             System.IO.File.Delete(Globals.autosaveLocation);
 
-        StartCoroutine(_Load());
+        EditCheckThen(() => StartCoroutine(_Load()));
     }
 
     public void Save()
@@ -709,6 +830,18 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         }
         else
             return _SaveAs();
+    }
+
+    // Chart autosave: a plain save to the open file, without the validation report. Validating a big chart takes a
+    // while, and its menu opening in the middle of the editor's update cut that update short (a crash).
+    public void AutoSaveChart()
+    {
+        if (BlockedSaveForDuetGuest() || lastLoadedFile == string.Empty)
+            return;
+
+        var exportOptions = currentSong.defaultExportOptions;
+        exportOptions.isGeneralSave = true;
+        Save(lastLoadedFile, exportOptions, false);
     }
 
     public bool _SaveAs(bool forced = true)
@@ -753,7 +886,7 @@ public class ChartEditor : UnitySingleton<ChartEditor>
         return true;
     }
 
-    void Save (string filename, ExportOptions exportOptions)
+    void Save (string filename, ExportOptions exportOptions, bool validate = true)
     {
         if (currentSong != null && !isSaving)
         {
@@ -767,7 +900,7 @@ public class ChartEditor : UnitySingleton<ChartEditor>
 
             isDirty = false;
 
-            if (Globals.gameSettings.autoValidateSongOnSave)
+            if (validate && Globals.gameSettings.autoValidateSongOnSave)
             {
                 bool hasErrors;
                 SongValidate.ValidationParameters validateParams = new SongValidate.ValidationParameters() { songLength = currentSongLength, checkMidiIssues = false, };
@@ -854,6 +987,13 @@ public class ChartEditor : UnitySingleton<ChartEditor>
                 {
                     // TODO
                 }
+
+                // Audio named the way Clone Hero finds it, and song.ini's details, for what the chart leaves out
+                if (newSong != null && !mid)
+                {
+                    try { SongFolderDefaults.Apply(newSong, currentFileName); }
+                    catch (Exception e) { Logger.LogException(e, "Failed to look for the song's files next to the chart"); }
+                }
             }),
 
             new LoadingTask("Loading audio", () =>
@@ -913,14 +1053,20 @@ public class ChartEditor : UnitySingleton<ChartEditor>
     /// Replaces the open song with one received in a Duet Mode session. keepView stays on the same
     /// instrument, difficulty and position, for when a joiner's copy is refreshed mid-session.
     /// </summary>
-    public void LoadCollaborationSong(Song newSong, bool reloadAudio, bool keepView)
+    /// keepFile keeps saving to the chart file that's open, for a host whose chart came back from a joiner after a crash.
+    public void LoadCollaborationSong(Song newSong, bool reloadAudio, bool keepView, bool keepFile = false)
     {
-        StartCoroutine(_LoadCollaborationSong(newSong, reloadAudio, keepView));
+        StartCoroutine(_LoadCollaborationSong(newSong, reloadAudio, keepView, keepFile));
     }
 
-    IEnumerator _LoadCollaborationSong(Song newSong, bool reloadAudio, bool keepView)
+    IEnumerator _LoadCollaborationSong(Song newSong, bool reloadAudio, bool keepView, bool keepFile)
     {
         isLoadingCollaborationSong = true;
+
+        // Someone previewing with Space when the host opens another chart: stop playing first, as opening a chart
+        // yourself would, rather than freeing the audio out from under the preview
+        if (currentState == State.Playing)
+            Stop();
 
         Song.Instrument instrument = MenuBar.currentInstrument;
         Song.Difficulty difficulty = MenuBar.currentDifficulty;
@@ -945,7 +1091,8 @@ public class ChartEditor : UnitySingleton<ChartEditor>
                 yield return null;
         }
 
-        lastLoadedFile = string.Empty;  // Saving asks where to save, rather than overwriting whatever was open before
+        if (!keepFile)
+            lastLoadedFile = string.Empty;  // Saving asks where to save, rather than overwriting whatever was open before
         currentSong = newSong;
         sessionFlags &= ~ChartEditorSessionFlags.CurrentChartSavedInProprietyFormat;
 
@@ -996,9 +1143,6 @@ public class ChartEditor : UnitySingleton<ChartEditor>
 
     IEnumerator _Load()
     {
-        if (!EditCheck())
-            yield break;
-
         while (isSaving)
             yield return null;
 
@@ -1191,6 +1335,31 @@ public class ChartEditor : UnitySingleton<ChartEditor>
     public void PlayAudio(float playPoint)
     {
         // Update all streams to the correct volume and speed levels
+        ApplyStreamProperties();
+
+        // Set up synchronisation between all the streams otherwise they may go out of sync with each other
+        SongAudioManager songAudioManager = currentSongAudio;
+        AudioStream primaryStream = songAudioManager.mainSongAudio;
+
+        // Finally start playing the song
+        if (primaryStream != null)
+        {
+            primaryStream.PlaySynced(playPoint, songAudioManager.bassAudioStreams);
+            Debug.Log("Playing song audio at " + playPoint);
+        }
+    }
+
+    /// <summary>
+    /// Puts a changed audio setting, such as Pitched Speedups, on the audio that's playing now
+    /// </summary>
+    public void RefreshPlayingAudio()
+    {
+        if (currentState == State.Playing)
+            ApplyStreamProperties();
+    }
+
+    void ApplyStreamProperties()
+    {
         SongAudioManager songAudioManager = currentSongAudio;
         SetStreamProperties(songAudioManager.GetAudioStream(Song.AudioInstrument.Song), Globals.gameSettings.gameSpeed, Globals.gameSettings.vol_song);
         SetStreamProperties(songAudioManager.GetAudioStream(Song.AudioInstrument.Guitar), Globals.gameSettings.gameSpeed, Globals.gameSettings.vol_guitar);
@@ -1203,16 +1372,6 @@ public class ChartEditor : UnitySingleton<ChartEditor>
 		SetStreamProperties(songAudioManager.GetAudioStream(Song.AudioInstrument.Drums_4), Globals.gameSettings.gameSpeed, Globals.gameSettings.vol_drums4);
 		SetStreamProperties(songAudioManager.GetAudioStream(Song.AudioInstrument.Vocals), Globals.gameSettings.gameSpeed, Globals.gameSettings.vol_vocals);
 		SetStreamProperties(songAudioManager.GetAudioStream(Song.AudioInstrument.Crowd), Globals.gameSettings.gameSpeed, Globals.gameSettings.vol_crowd);
-
-        // Set up synchronisation between all the streams otherwise they may go out of sync with each other
-        AudioStream primaryStream = songAudioManager.mainSongAudio;
-
-        // Finally start playing the song
-        if (primaryStream != null)
-        {
-            primaryStream.PlaySynced(playPoint, songAudioManager.bassAudioStreams);
-            Debug.Log("Playing song audio at " + playPoint);
-        }
     }
 
    public void StopAudio()
@@ -1238,7 +1397,8 @@ public class ChartEditor : UnitySingleton<ChartEditor>
             stream.volume = vol * Globals.gameSettings.vol_master;
             stream.pan = Globals.gameSettings.audio_pan;
 
-            if (speed < 1 && !Globals.gameSettings.slowdownPitchCorrectionEnabled)
+            // Pitched Speedups: both slowed down and sped up audio change pitch, like a record
+            if (speed != 1 && SpeedOptions.pitchedSpeedups)
             {
                 float originalFreq = stream.frequency;
 
@@ -1305,6 +1465,9 @@ public class ChartEditor : UnitySingleton<ChartEditor>
     public void ReloadAudio()
     {
         Debug.Log("Reloading audio");
+
+        if (currentState == State.Playing)
+            Stop();     // The audio being played is about to be freed
 
         LoadingTasksManager tasksManager = services.loadingTasksManager;
 
@@ -1420,10 +1583,12 @@ public class ChartEditor : UnitySingleton<ChartEditor>
             }
         }
 
+        // Cleared first: while it's set, the notes brought back on stopping start at the strikeline, which left out a
+        // long sustain that started below it (an extended open sustain stopped halfway vanished until scrolled away)
+        songObjectPoolManager.noteVisibilityRangeYPosOverride = null;
+
         ChangeState(State.Editor);
         events.playbackStoppedEvent.Fire();
-
-        songObjectPoolManager.noteVisibilityRangeYPosOverride = null;
     }
 #endregion
 

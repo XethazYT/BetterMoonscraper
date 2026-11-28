@@ -29,6 +29,44 @@ public class BackgroundBlending : MonoBehaviour
         LoadBackgrounds();
     }
 
+    // Settings > Customize can pick one background that replaces Moonscraper's own and any Custom Resources ones.
+    // Passing null goes back to those.
+    public void SetBackgroundOverride(Texture texture)
+    {
+        if (!ren)
+            return;
+
+        SetTextureCrop(Vector2.one, Vector2.zero);
+
+        StopAllCoroutines();
+        fadeRunning = false;
+        delayTimer = 0;
+        currentBackground = 0;
+        ren.sharedMaterial.SetFloat("_Blend", 0);
+
+        if (texture)
+        {
+            enabled = false;
+            ren.sharedMaterial.mainTexture = texture;
+        }
+        else
+        {
+            enabled = true;
+            ren.sharedMaterial.mainTexture = initBGTex;
+            LoadBackgrounds();
+        }
+    }
+
+    // Shows only part of the texture, to fill the screen with a video without stretching it
+    public void SetTextureCrop(Vector2 scale, Vector2 offset)
+    {
+        if (!ren)
+            return;
+
+        ren.sharedMaterial.mainTextureScale = scale;
+        ren.sharedMaterial.mainTextureOffset = offset;
+    }
+
     void LoadBackgrounds()
     {
         backgrounds = GetAllBackgrounds();

@@ -118,11 +118,7 @@ public class Globals : MonoBehaviour {
         gameSettings.Load(GetConfigPath(), GetInputBindingsPath());
 
         // Check for valid fps values
-        int fps = gameSettings.targetFramerate;
-        if (fps != 60 && fps != 120 && fps != 240)
-            Application.targetFrameRate = -1;
-        else
-            Application.targetFrameRate = fps;
+        BackgroundFrameRate.ApplyUserFrameRate(gameSettings.targetFramerate);
 
         AudioListener.volume = gameSettings.vol_master;
     }
@@ -222,6 +218,10 @@ public class Globals : MonoBehaviour {
             services.notificationBar.PushNotification("METRONOME TOGGLED " + Services.BoolToStrOnOff(Globals.gameSettings.metronomeActive), 2, true);
         }
 
+        // Song Properties uses Ctrl+S for strikethrough, and saving or opening a chart from inside it isn't wanted
+        if (SongPropertiesPanelController.isOpen)
+            return;
+
         if (MSChartEditorInput.GetInputDown(MSChartEditorInputActions.FileSave))
             editor._Save();
 
@@ -237,7 +237,7 @@ public class Globals : MonoBehaviour {
 
     public void Quit(bool deleteAutosave)
     {
-        Globals.gameSettings.targetFramerate.value = Application.targetFrameRate;
+        Globals.gameSettings.targetFramerate.value = BackgroundFrameRate.userFrameRate;     // Not the slower rate used while in the background
         Globals.gameSettings.Save(GetConfigPath(), GetInputBindingsPath());
 
         // Delete autosaved chart. If chart is not deleted then that means there may have been a problem like a crash and the autosave should be reloaded the next time the program is opened. 

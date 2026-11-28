@@ -1,4 +1,4 @@
-// See LICENSE in project root for license information.
+﻿// See LICENSE in project root for license information.
 
 using System;
 using System.Collections.Generic;
@@ -7,7 +7,7 @@ using System.Net.Sockets;
 using UnityEngine;
 
 /// <summary>
-/// The Duet Mode window. Press F10 (rebindable in Controls) to show or hide it. Drawn on top of the editor, so the editor's own UI is unchanged.
+/// The Duet Mode window. Press F5 (rebindable in Controls) to show or hide it. Drawn on top of the editor, so the editor's own UI is unchanged.
 /// </summary>
 public class DuetPanel : MonoBehaviour
 {
@@ -16,9 +16,14 @@ public class DuetPanel : MonoBehaviour
     const string PrefPort = "Duet.Port";
     const string PrefAddress = "Duet.Address";
     const string PrefRejoin = "Duet.Rejoin";    // Set while joined, so closing Moonscraper mid-session rejoins next time
+    const string PrefRehost = "Duet.Rehost";    // Set while hosting, and cleared on a normal close, so it's only left after a crash
     const string PrefUseRooms = "Duet.UseRooms";
     const string PrefColor = "Duet.Color";
     const string PrefShowGhosts = "Duet.ShowGhostNotes";
+    const string PrefRainbowSpeed = "Duet.RainbowSpeed";
+    const string PrefGradient = "Duet.Gradient";        // The color the name fades to, or none
+    const string PrefNameStyle = "Duet.NameStyle";      // Bold, italic
+    const string PrefWelcomeDone = "Welcome.Done";     // The first-launch name and color box has been answered
 
     static DuetPanel s_instance;
 
@@ -35,6 +40,68 @@ public class DuetPanel : MonoBehaviour
     public static DuetSession activeSession
     {
         get { return s_instance != null && s_instance.m_session != null && s_instance.m_session.isActive ? s_instance.m_session : null; }
+    }
+
+    // Who's charting, in their Collab colors, for the charter in song.ini: everyone in the session in the order the
+    // session lists them, joined by " & ", or just this computer's Collab name and color outside a session.
+    public static string CharterCredit()
+    {
+        if (s_instance == null)
+            return null;
+
+        DuetSession session = activeSession;
+        if (session == null)
+        {
+            string name = s_instance.m_username.Trim();
+            return DuetPresence.ToRichText(s_instance.m_color, s_instance.m_gradient, s_instance.m_nameStyle, name.Length > 0 ? name : Environment.UserName);
+        }
+
+        List<string> names = new List<string>();
+        foreach (DuetUser user in session.users)
+            names.Add(RichName(session, user.id, user.name));
+        return string.Join(" & ", names.ToArray());
+    }
+
+    // Mixed builds were behind crashes in Collab sessions, so say so loudly: a drop-down notice the first time each
+    // person on another build is seen (joining, or joined before you), and a red line in the Collab window after that
+    void WarnAboutOtherBuilds()
+    {
+        if (m_buildWarnSession != m_session)
+        {
+            m_buildWarnSession = m_session;
+            m_buildWarned.Clear();
+        }
+        if (!m_session.isActive || m_session.state != DuetSession.State.Connected)
+            return;
+
+        foreach (DuetUser user in m_session.UsersOnOtherBuilds())
+        {
+            if (!m_buildWarned.Add(user.id))
+                continue;
+            string who = user.id == 0 ? "THE HOST (" + user.name + ")" : user.name;
+            m_editor.services.notificationBar.PushNotification("COLLAB: " + who.ToUpperInvariant() + " IS ON A DIFFERENT BUILD. USE THE SAME DOWNLOAD", 6, false);
+        }
+    }
+
+    string BuildWarningText(List<DuetUser> otherBuilds)
+    {
+        List<string> who = new List<string>();
+        foreach (DuetUser user in otherBuilds)
+            who.Add(user.name.Replace("<", string.Empty).Replace(">", string.Empty) + " has " + (user.build.Length > 0 ? user.build : "an older build"));
+
+        return string.Format("<color={0}><b>Different builds!</b> {1}; you have {2}. Everyone should use the same BetterMoonscraper download, or Collab Mode can crash or lose edits.</color>",
+            WarningColor, string.Join(", ", who.ToArray()), m_session.localBuild);
+    }
+
+    // Someone's name in their color (or gradient), bold and italic as they picked, as rich text
+    public static string RichName(DuetSession session, int userId, string name)
+    {
+        DuetPresence presence;
+        if (s_instance != null && session != null && userId == session.localUserId)
+            return DuetPresence.ToRichText(s_instance.m_color, s_instance.m_gradient, s_instance.m_nameStyle, name);
+        if (session != null && session.presences.TryGetValue(userId, out presence))
+            return DuetPresence.ToRichText(presence.color, presence.gradient, presence.style, name);
+        return DuetPresence.ToRichText(0, DuetPresence.NoGradient, 0, name);
     }
 
     // True from a mouse press on this window until the button is let go, even once the mouse leaves the window
@@ -55,21 +122,60 @@ public class DuetPanel : MonoBehaviour
         return true;
     }
 
+    // Opening or starting another chart asks about unsaved changes here too, in the same style as the quit box,
+    // instead of with the old Windows pop-up. False when the box can't be shown, so the caller asks the old way.
+    static bool s_unsavedPromptOpen = false;
+    Action m_afterUnsavedPrompt;
+
+    public static bool AskAboutUnsavedChanges(Action next)
+    {
+        if (s_instance == null || s_quitPromptOpen)
+            return false;
+
+        s_instance.m_afterUnsavedPrompt = next;
+        s_unsavedPromptOpen = true;
+        return true;
+    }
+
     public static int localColor { get { return s_instance != null ? s_instance.m_color : 0; } }
+    public static int localGradient { get { return s_instance != null ? s_instance.m_gradient : DuetPresence.NoGradient; } }
+    public static int localNameStyle { get { return s_instance != null ? s_instance.m_nameStyle : 0; } }
     public static bool showGhostNotes { get { return s_instance == null || s_instance.m_showGhosts; } }
 
-    // True while a Moonscraper menu such as Settings is open and the Duet windows, cursors and markers should get out of the way
+    // True while a Moonscraper menu such as Settings is open, or in Preview Mode, and the Duet windows, cursors and
+    // markers should get out of the way
     public static bool isHudHidden
+    {
+        get { return PreviewMode.isActive || isMenuOpen; }
+    }
+
+    static bool isMenuOpen
     {
         get { return s_instance != null && s_instance.m_editor != null && s_instance.m_editor.currentState == ChartEditor.State.Menu; }
     }
 
+    /// <summary>
+    /// For the Collab window and chat: hidden while a menu is open, and in Preview Mode unless opened again there
+    /// with their own keys (Preview Mode always starts with them put away)
+    /// </summary>
+    public static bool IsHiddenUnlessShownInPreview(bool shownInPreview)
+    {
+        return isMenuOpen || (PreviewMode.isActive && !shownInPreview);
+    }
+
+    bool m_shownInPreview;  // The Collab window key was pressed in Preview Mode
+
     public static bool IsPointerOverPanel()
     {
-        if (DuetChat.IsPointerOver() || s_quitPromptOpen)
+        if (DuetChat.IsPointerOver() || PatternBlueprints.IsPointerOver() || AutoTempoMap.IsPointerOver() || FpsCounter.IsPointerOver() || NoteGridFixer.IsPointerOver() || MetricModulation.IsPointerOver() || s_quitPromptOpen)
             return true;
+        return IsPointerOverWindow();
+    }
 
-        if (s_instance == null || !s_instance.m_visible || isHudHidden)
+    // Just the Collab Mode window itself
+    public static bool IsPointerOverWindow()
+    {
+        if (s_instance == null || !s_instance.m_visible || IsHiddenUnlessShownInPreview(s_instance.m_shownInPreview))
             return false;
 
         float scale = GuiScale;
@@ -77,10 +183,11 @@ public class DuetPanel : MonoBehaviour
         return s_instance.m_window.rect.Contains(pointer) && !DuetMenuCover.Covers(s_instance.m_window.rect, scale);
     }
 
-    // IMGUI draws in screen pixels, so scale it up on screens taller than 1080 pixels to keep text readable
+    // IMGUI draws in screen pixels, so everything is scaled with the window's height (as it looks at 1080 pixels
+    // tall), so the windows grow and shrink with Moonscraper's window. Not below half size, to stay readable.
     public static float GuiScale
     {
-        get { return Mathf.Max(1f, Screen.height / 1080f); }
+        get { return Mathf.Clamp(Screen.height / 1080f, 0.5f, 4f); }
     }
 
     ChartEditor m_editor;
@@ -89,9 +196,9 @@ public class DuetPanel : MonoBehaviour
 
     bool m_visible = false;
     readonly DuetWindow m_window = new DuetWindow(WindowId, "Duet.Window", new Rect(0, 0, 360, 10), new Vector2(280, 160), false, true);
-    bool m_windowPlaced = false;
 
     string m_username;
+    string m_renameDraft;     // The name box while in a session, until Change is pressed
     string m_portText;
     string m_address;
     string m_password = string.Empty;
@@ -103,12 +210,22 @@ public class DuetPanel : MonoBehaviour
     bool m_rejoinSaved = false;
     string m_joinedCode;
     bool m_rejoinPending = false;
+    bool m_rehostPending = false;
+    string m_savedRehost = null;
+    bool m_quitHandled = false;
     int m_color = 0;
     string m_hexInput = string.Empty;
     bool m_showCustomColor = false;
+    int m_rainbowSpeed = 5;
+    int m_gradient = DuetPresence.NoGradient;
+    int m_nameStyle = 0;
+    string m_gradientHex = "#0000FF";
     bool m_showGhosts = true;
     string m_error = null;
     List<string> m_localAddresses = null;
+    DuetSession m_buildWarnSession;     // The session the people below were warned about in
+    readonly HashSet<int> m_buildWarned = new HashSet<int>();   // People already flagged as being on a different build
+    const string WarningColor = "#FF5050";
 
     void Start()
     {
@@ -129,9 +246,139 @@ public class DuetPanel : MonoBehaviour
         m_color = PlayerPrefs.GetInt(PrefColor, 0);
         if (!DuetPresence.IsValidColor(m_color))
             m_color = 0;
-        m_hexInput = HexOf(m_color);
+        m_hexInput = SliderHexOf(m_color);
+        m_rainbowSpeed = Mathf.Clamp(PlayerPrefs.GetInt(PrefRainbowSpeed, 5), 1, DuetPresence.MaxRainbowSpeed);
+        m_gradient = PlayerPrefs.GetInt(PrefGradient, DuetPresence.NoGradient);
+        if (!DuetPresence.IsValidGradient(m_gradient))
+            m_gradient = DuetPresence.NoGradient;
+        if (m_gradient != DuetPresence.NoGradient)
+            m_gradientHex = HexOf(m_gradient);
+        m_nameStyle = PlayerPrefs.GetInt(PrefNameStyle, 0) & DuetPresence.NameStyles;
 
         m_rejoinPending = PlayerPrefs.HasKey(PrefRejoin);
+        m_rehostPending = PlayerPrefs.HasKey(PrefRehost);
+
+        // First launch ever: ask for a name and color. Anyone who already used BetterMoonscraper (a saved name, or
+        // anything picked in Settings > Customize) isn't asked.
+        bool usedBefore = PlayerPrefs.HasKey(PrefUsername) || PlayerPrefs.HasKey("Customize.Theme") || PlayerPrefs.HasKey("Customize.MenuColor");
+        m_welcomeOpen = !PlayerPrefs.HasKey(PrefWelcomeDone) && !usedBefore;
+        if (!m_welcomeOpen && !PlayerPrefs.HasKey(PrefWelcomeDone))
+        {
+            PlayerPrefs.SetInt(PrefWelcomeDone, 1);
+            PlayerPrefs.Save();
+        }
+
+        DuetRooms.quitting += OnQuitting;
+        Application.quitting += OnQuitting;
+    }
+
+    // Closing Moonscraper normally ends the session on purpose, so joiners aren't left waiting as if it crashed.
+    // Online rooms call this before their connections close; Application.quitting covers direct IP.
+    void OnQuitting()
+    {
+        if (m_quitHandled)
+            return;
+        m_quitHandled = true;
+
+        PlayerPrefs.DeleteKey(PrefRehost);
+        PlayerPrefs.Save();
+
+        if (m_session != null && m_session.isActive)
+        {
+            bool directHost = m_session.role == DuetSession.Role.Host && !m_sessionIsRoom;
+            m_session.Leave();
+            if (directHost)
+                System.Threading.Thread.Sleep(200);     // Time for the goodbye to go out before Moonscraper closes
+        }
+    }
+
+    // Saves what's needed to open the same session again if Moonscraper crashes while hosting
+    void RememberHosting()
+    {
+        string info = null;
+        if (m_session.isActive)
+        {
+            if (m_session.state != DuetSession.State.Connected || (m_sessionIsRoom && m_session.roomCode == null))
+                return;     // Still opening the room
+
+            string settings = m_session.maxUsers + "\n" + (m_session.isLocked ? 1 : 0) + "\n" + (m_editor.currentChartFile ?? string.Empty);
+            info = m_sessionIsRoom ? "room\n" + m_session.roomCode + "\n" + settings : "ip\n" + m_session.port + "\n" + m_password + "\n" + settings;
+        }
+
+        if (info == m_savedRehost)
+            return;
+
+        m_savedRehost = info;
+        if (info != null)
+            PlayerPrefs.SetString(PrefRehost, info);
+        else
+            PlayerPrefs.DeleteKey(PrefRehost);     // Ended on purpose
+        PlayerPrefs.Save();
+    }
+
+    // Moonscraper crashed while hosting: open the chart again and the same room, and get the latest chart back
+    // from whoever is still waiting in it
+    System.Collections.IEnumerator RehostAfterCrash()
+    {
+        m_rehostPending = false;
+        string[] saved = PlayerPrefs.GetString(PrefRehost, string.Empty).Split('\n');
+        PlayerPrefs.DeleteKey(PrefRehost);     // Saved again once hosting, so a crash while starting doesn't repeat forever
+        PlayerPrefs.Save();
+
+        bool room = saved.Length == 5 && saved[0] == "room";
+        bool ip = saved.Length == 6 && saved[0] == "ip";
+        if (!room && !ip)
+            yield break;
+
+        int offset = room ? 2 : 3;
+        int maxUsers;
+        int.TryParse(saved[offset], out maxUsers);
+        bool locked = saved[offset + 1] == "1";
+        string chart = saved[offset + 2];
+
+        m_editor.services.notificationBar.PushNotification("RESTARTING YOUR COLLAB SESSION", 3, true);
+        if (!string.IsNullOrEmpty(chart) && System.IO.File.Exists(chart))
+        {
+            yield return m_editor.StartCoroutine(m_editor._Load(chart));
+            while (m_editor.services.loadingTasksManager.isRunningTask)
+                yield return null;
+        }
+
+        if (room && DuetRooms.isAvailable)
+        {
+            m_sessionIsRoom = true;
+            m_useRooms = true;
+            m_session = DuetSession.Host(m_song, m_username, DuetRooms.provider.CreateRoom(saved[1]), "Opening room " + saved[1] + " again");
+        }
+        else if (ip)
+        {
+            int port;
+            int.TryParse(saved[1], out port);
+            m_sessionIsRoom = false;
+            m_useRooms = false;
+            m_password = saved[2];
+            m_portText = saved[1];
+            try
+            {
+                m_session = DuetSession.Host(m_song, m_username, port, m_password);
+                m_localAddresses = null;
+            }
+            catch (SocketException e)
+            {
+                m_error = "Couldn't host on port " + port + " again: " + e.Message;
+                yield break;
+            }
+        }
+        else
+        {
+            yield break;
+        }
+
+        m_session.maxUsers = maxUsers;
+        m_session.isLocked = locked;
+        m_session.ExpectRecovery();
+        m_savedRehost = null;
+        m_visible = true;
     }
 
     // A joiner who closed Moonscraper without leaving goes back into the session, if the host still has it open
@@ -141,31 +388,39 @@ public class DuetPanel : MonoBehaviour
         string[] saved = PlayerPrefs.GetString(PrefRejoin, string.Empty).Split('\n');
         PlayerPrefs.DeleteKey(PrefRejoin);
 
-        if (saved.Length == 2 && saved[0] == "room" && DuetRooms.isAvailable)
+        // Each ends with the host's rejoin secret, which gets you back in even if the session was locked meanwhile
+        string token;
+        if (saved.Length == 3 && saved[0] == "room" && DuetRooms.isAvailable)
         {
             m_useRooms = true;
             m_roomCodeInput = saved[1];
+            token = saved[2];
         }
-        else if (saved.Length == 4 && saved[0] == "ip")
+        else if (saved.Length == 5 && saved[0] == "ip")
         {
             m_useRooms = false;
             m_address = saved[1];
             m_portText = saved[2];
             m_password = saved[3];
+            token = saved[4];
         }
         else
         {
             return;
         }
 
-        m_editor.services.notificationBar.PushNotification("REJOINING YOUR DUET SESSION", 3, true);
+        m_editor.services.notificationBar.PushNotification("REJOINING YOUR COLLAB SESSION", 3, true);
         StartJoining();
+        if (m_session != null && m_session.role == DuetSession.Role.Client)
+            m_session.rejoinToken = token;
     }
 
     bool useRooms { get { return m_useRooms && DuetRooms.isAvailable; } }
 
     void OnDestroy()
     {
+        DuetRooms.quitting -= OnQuitting;
+        Application.quitting -= OnQuitting;
         if (m_session != null)
             m_session.Leave();
 
@@ -180,11 +435,26 @@ public class DuetPanel : MonoBehaviour
 
     void Update()
     {
+        if (!PreviewMode.isActive)
+            m_shownInPreview = false;   // So Preview Mode starts with the window put away each time
+
         if (MSChartEditorInput.GetInputDown(MSChartEditorInputActions.DuetToggleWindow))
         {
-            m_visible = !m_visible;
-            if (!m_visible)
-                isTyping = false;
+            if (PreviewMode.isActive && !m_shownInPreview)
+            {
+                // Hidden by Preview Mode: bring it out over the preview
+                m_shownInPreview = true;
+                m_visible = true;
+            }
+            else
+            {
+                m_visible = !m_visible;
+                if (!m_visible)
+                {
+                    isTyping = false;
+                    m_shownInPreview = false;
+                }
+            }
         }
 
         if ((Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1)) && IsPointerOverPanel())
@@ -192,12 +462,18 @@ public class DuetPanel : MonoBehaviour
         else if (!Input.GetMouseButton(0) && !Input.GetMouseButton(1))
             isMouseHeldOnPanel = false;
 
-        if (m_rejoinPending && m_session == null && m_editor.currentState == ChartEditor.State.Editor)
+        if (m_rehostPending && m_session == null && m_editor.currentState == ChartEditor.State.Editor)
+            StartCoroutine(RehostAfterCrash());
+        else if (m_rejoinPending && m_session == null && m_editor.currentState == ChartEditor.State.Editor)
             RejoinIfLeftOpen();
 
         if (m_session != null)
         {
             m_session.Update();
+            WarnAboutOtherBuilds();
+
+            if (m_session.role == DuetSession.Role.Host)
+                RememberHosting();
 
             // Remember the session while in it. Ending it any way other than closing Moonscraper forgets it again.
             if (m_session.role == DuetSession.Role.Client)
@@ -205,7 +481,8 @@ public class DuetPanel : MonoBehaviour
                 if (m_session.isActive && m_session.state == DuetSession.State.Connected && !m_rejoinSaved)
                 {
                     m_rejoinSaved = true;
-                    PlayerPrefs.SetString(PrefRejoin, m_sessionIsRoom ? "room\n" + m_joinedCode : "ip\n" + m_address + "\n" + m_session.port + "\n" + m_password);
+                    PlayerPrefs.SetString(PrefRejoin, (m_sessionIsRoom ? "room\n" + m_joinedCode : "ip\n" + m_address + "\n" + m_session.port + "\n" + m_password)
+                        + "\n" + (m_session.rejoinToken ?? string.Empty));
                     PlayerPrefs.Save();
                 }
                 else if (!m_session.isActive && m_rejoinSaved)
@@ -233,7 +510,22 @@ public class DuetPanel : MonoBehaviour
             return;
         }
 
-        if (!m_visible || isHudHidden)
+        if (s_unsavedPromptOpen)
+        {
+            DrawUnsavedPrompt();
+            return;
+        }
+
+        if (m_welcomeOpen)
+        {
+            HandleNameHotkeys(GUIUtility.keyboardControl != 0);
+            DrawWelcome();
+            return;
+        }
+
+        DrawHostLostNotice();
+
+        if (!m_visible || IsHiddenUnlessShownInPreview(m_shownInPreview))
         {
             if (isTyping)
             {
@@ -246,12 +538,7 @@ public class DuetPanel : MonoBehaviour
         float scale = GuiScale;
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
 
-        if (!m_windowPlaced)
-        {
-            m_window.rect.x = Screen.width / scale - m_window.rect.width - 20;
-            m_window.rect.y = 60;
-            m_windowPlaced = true;
-        }
+        m_window.PlaceOnce(new Vector2(Screen.width / scale - m_window.rect.width - 20, 60));
 
         // Clicking anywhere outside the window gives keyboard input back to the editor
         if (Event.current.type == EventType.MouseDown && !m_window.rect.Contains(Event.current.mousePosition) && !DuetChat.IsPointerOver())
@@ -261,13 +548,24 @@ public class DuetPanel : MonoBehaviour
         if (DuetMenuCover.Covers(m_window.rect, scale))
             return;
 
-        m_window.Draw("Duet Mode", DrawWindow, scale);
+        HandleNameHotkeys(m_window.rect.Contains(Event.current.mousePosition)
+            || (GUIUtility.keyboardControl != 0 && !DuetChat.isTyping && !PatternBlueprints.isTyping && !MetricModulation.isTyping));
+
+        m_window.Draw("Collab Mode", DrawWindow, scale);
         isTyping = GUIUtility.keyboardControl != 0;
     }
 
+    // Shown to joiners, whether or not the Duet window is open, while a host that crashed is away
+    void DrawHostLostNotice()
+    {
+        if (m_session != null && m_session.role == DuetSession.Role.Client && m_session.isActive && m_session.hostLostSeconds > 0
+            && m_session.state != DuetSession.State.Connected && !isHudHidden)
+            DuetHostLostNotice.Draw(m_session.hostLostSeconds, GuiScale);
+    }
+
     const int QuitPromptId = 0x4477;
-    const float QuitPromptWidth = 400;
-    const float QuitPromptHeight = 130;
+    const float QuitPromptWidth = 440;
+    float m_quitPromptHeight = 130;
 
     void DrawQuitPrompt()
     {
@@ -275,23 +573,47 @@ public class DuetPanel : MonoBehaviour
 
         float scale = GuiScale;
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
-        Rect rect = new Rect((Screen.width / scale - QuitPromptWidth) / 2, (Screen.height / scale - QuitPromptHeight) / 2, QuitPromptWidth, QuitPromptHeight);
         DuetInputBlocker.Block(QuitPromptId, new Rect(0, 0, Screen.width / scale, Screen.height / scale), scale);    // Nothing else can be clicked until it's answered
-        GUI.ModalWindow(QuitPromptId, rect, DrawQuitPromptWindow, "Quit Moonscraper?");
+        GUISkin oldSkin = GUI.skin;
+        GUI.skin = DuetSkin.skin;
+        m_quitPromptHeight = QuitPromptHeight();
+        Rect rect = new Rect((Screen.width / scale - QuitPromptWidth) / 2, (Screen.height / scale - m_quitPromptHeight) / 2, QuitPromptWidth, m_quitPromptHeight);
+        GUI.ModalWindow(QuitPromptId, rect, DrawQuitPromptWindow, string.Empty);
+        GUI.skin = oldSkin;
+    }
+
+    string[] QuitPromptLines()
+    {
+        List<string> lines = new List<string>();
+        if (activeSession != null)
+            lines.Add(isGuest ? "You'll leave the Collab session." : "Everyone in your Collab session will be disconnected.");
+        if (!isGuest && ChartEditor.isDirty)
+            lines.Add("You have unsaved changes. Do you want to save them first?");
+        return lines.ToArray();
+    }
+
+    // Tall enough for its text, however it wraps, and the buttons below it
+    float QuitPromptHeight()
+    {
+        GUIStyle label = GUI.skin.label;
+        GUIStyle button = GUI.skin.button;
+        float height = 24 + 10;     // Title bar and the bottom edge
+        foreach (string line in QuitPromptLines())
+            height += label.CalcHeight(new GUIContent(line), QuitPromptWidth - 20) + label.margin.vertical;
+        height += 12 + button.CalcHeight(new GUIContent("Quit"), 120) + button.margin.vertical;
+        return Mathf.Max(130, height);
     }
 
     void DrawQuitPromptWindow(int id)
     {
-        bool inSession = activeSession != null;
         bool askToSave = !isGuest && ChartEditor.isDirty;
+        DuetSkin.DrawTitle("Quit BetterMoonscraper?", QuitPromptWidth);
 
         // A plain modal window doesn't lay out its contents, so keep them clear of the title and edges
-        GUILayout.BeginArea(new Rect(10, 24, QuitPromptWidth - 20, QuitPromptHeight - 34));
+        GUILayout.BeginArea(new Rect(10, 24, QuitPromptWidth - 20, m_quitPromptHeight - 34));
 
-        if (inSession)
-            GUILayout.Label(isGuest ? "You'll leave the Duet session." : "Everyone in your Duet session will be disconnected.");
-        if (askToSave)
-            GUILayout.Label("You have unsaved changes. Do you want to save them first?");
+        foreach (string line in QuitPromptLines())
+            GUILayout.Label(line);
 
         GUILayout.FlexibleSpace();
         GUILayout.BeginHorizontal();
@@ -312,10 +634,146 @@ public class DuetPanel : MonoBehaviour
         GUILayout.EndArea();
     }
 
+    // The first-launch box: your name and color, as other people see them in Collab Mode and in the charter credit
+    bool m_welcomeOpen;
+    const int WelcomeId = 0x4478;
+    const float WelcomeWidth = 440;
+
+    void DrawWelcome()
+    {
+        isTyping = true;    // Typing the name mustn't trigger the editor's shortcuts
+
+        float scale = GuiScale;
+        GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
+        DuetInputBlocker.Block(WelcomeId, new Rect(0, 0, Screen.width / scale, Screen.height / scale), scale);
+        GUISkin oldSkin = GUI.skin;
+        GUI.skin = DuetSkin.skin;
+        Rect rect = new Rect((Screen.width / scale - WelcomeWidth) / 2, Mathf.Max(0, (Screen.height / scale - WelcomeHeight()) / 2), WelcomeWidth, WelcomeHeight());
+        GUI.ModalWindow(WelcomeId, rect, DrawWelcomeWindow, string.Empty);
+        GUI.skin = oldSkin;
+    }
+
+    // Fits whatever was drawn above the Done button last frame (the text wraps, and the custom color sliders and
+    // rainbow speed come and go), so the button always has room
+    float m_welcomeContentBottom;
+    float WelcomeHeight()
+    {
+        float guess = 280 + (m_showCustomColor ? 120 : 0) + (DuetPresence.IsRainbow(m_color) ? 30 : 0) + (m_gradient != DuetPresence.NoGradient ? 60 : 0);
+        return Mathf.Max(guess, 30 + m_welcomeContentBottom + 60);
+    }
+
+    void DrawWelcomeWindow(int id)
+    {
+        DuetSkin.DrawTitle("Welcome to BetterMoonscraper", WelcomeWidth);
+        GUILayout.BeginArea(new Rect(10, 30, WelcomeWidth - 20, WelcomeHeight() - 40));
+
+        GUILayout.Label("Pick your name and its color. Others see them when you chart together in Collab Mode, and they go in the charter credit. You can change both later in the Collab Mode window.");
+        GUILayout.Space(6);
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Name", GUILayout.Width(60));
+        m_username = GUILayout.TextField(m_username, DuetSession.MaxNameLength);
+        GUILayout.EndHorizontal();
+
+        GUILayout.Space(6);
+        DrawColorPicker(false);
+
+        GUILayout.Space(6);
+        string shown = m_username.Trim();
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Looks like:", GUILayout.Width(90));
+        GUILayout.Label(DuetPresence.ToRichText(m_color, m_gradient, m_nameStyle, shown.Length > 0 ? shown : "Your name"), DuetSkin.richLabel);
+        GUILayout.EndHorizontal();
+        if (Event.current.type == EventType.Repaint)
+            m_welcomeContentBottom = GUILayoutUtility.GetLastRect().yMax;
+
+        GUILayout.FlexibleSpace();
+        GUILayout.BeginHorizontal();
+        GUILayout.FlexibleSpace();
+        GUI.enabled = shown.Length > 0;
+        if (GUILayout.Button("Done", GUILayout.Width(120)))
+        {
+            m_username = shown;
+            PlayerPrefs.SetString(PrefUsername, m_username);
+            PlayerPrefs.SetInt(PrefWelcomeDone, 1);
+            PlayerPrefs.Save();
+            m_welcomeOpen = false;
+            isTyping = false;
+            GUIUtility.keyboardControl = 0;
+        }
+        GUI.enabled = true;
+        GUILayout.EndHorizontal();
+        GUILayout.EndArea();
+    }
+
     void CloseQuitPrompt()
     {
         s_quitPromptOpen = false;
         isTyping = false;
+    }
+
+    const int UnsavedPromptId = 0x4479;
+    const string UnsavedPromptText = "You have unsaved changes. Do you want to save them first?";
+    float m_unsavedPromptHeight = 130;
+
+    void DrawUnsavedPrompt()
+    {
+        isTyping = true;    // Keeps the editor's shortcuts quiet until it's answered
+
+        float scale = GuiScale;
+        GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
+        DuetInputBlocker.Block(UnsavedPromptId, new Rect(0, 0, Screen.width / scale, Screen.height / scale), scale);
+        GUISkin oldSkin = GUI.skin;
+        GUI.skin = DuetSkin.skin;
+        GUIStyle label = GUI.skin.label;
+        GUIStyle button = GUI.skin.button;
+        m_unsavedPromptHeight = Mathf.Max(130, 24 + 10 + label.CalcHeight(new GUIContent(UnsavedPromptText), QuitPromptWidth - 20) + label.margin.vertical
+            + 12 + button.CalcHeight(new GUIContent("Save"), 120) + button.margin.vertical);
+        Rect rect = new Rect((Screen.width / scale - QuitPromptWidth) / 2, (Screen.height / scale - m_unsavedPromptHeight) / 2, QuitPromptWidth, m_unsavedPromptHeight);
+        GUI.ModalWindow(UnsavedPromptId, rect, DrawUnsavedPromptWindow, string.Empty);
+        GUI.skin = oldSkin;
+    }
+
+    void DrawUnsavedPromptWindow(int id)
+    {
+        DuetSkin.DrawTitle("Unsaved changes", QuitPromptWidth);
+        GUILayout.BeginArea(new Rect(10, 24, QuitPromptWidth - 20, m_unsavedPromptHeight - 34));
+        GUILayout.Label(UnsavedPromptText);
+        GUILayout.FlexibleSpace();
+        GUILayout.BeginHorizontal();
+        if (GUILayout.Button("Save"))
+        {
+            Action next = CloseUnsavedPrompt();
+            if (m_editor._Save())
+                StartCoroutine(RunWhenSaved(next));
+        }
+        if (GUILayout.Button("Don't save"))
+        {
+            Action next = CloseUnsavedPrompt();
+            if (next != null)
+                next();
+        }
+        if (GUILayout.Button("Cancel"))
+            CloseUnsavedPrompt();
+        GUILayout.EndHorizontal();
+        GUILayout.EndArea();
+    }
+
+    Action CloseUnsavedPrompt()
+    {
+        Action next = m_afterUnsavedPrompt;
+        m_afterUnsavedPrompt = null;
+        s_unsavedPromptOpen = false;
+        isTyping = false;
+        return next;
+    }
+
+    System.Collections.IEnumerator RunWhenSaved(Action next)
+    {
+        yield return null;
+        while (m_editor.isSaving)
+            yield return null;
+        if (next != null)
+            next();
     }
 
     System.Collections.IEnumerator QuitWhenSaved()
@@ -338,6 +796,7 @@ public class DuetPanel : MonoBehaviour
     {
         if (m_session != null && !m_session.isActive)
             GUILayout.Label("Session ended: " + m_session.endReason);
+        m_renameDraft = null;
 
         GUILayout.Label("Your name (shown to the other person)");
         m_username = GUILayout.TextField(m_username, 24);
@@ -414,13 +873,16 @@ public class DuetPanel : MonoBehaviour
         switch (m_session.state)
         {
             case DuetSession.State.Connecting:
-                GUILayout.Label("Connecting...");
+                GUILayout.Label(m_session.hostLostSeconds > 0 ? "The host disconnected. Trying to reach them again..." : "Connecting...");
                 break;
             case DuetSession.State.Joining:
-                GUILayout.Label("Connected. Receiving the host's chart...");
+                GUILayout.Label(m_session.hostLostSeconds > 0 ? "The host is back. Catching up..." : "Connected. Receiving the host's chart...");
+                break;
+            case DuetSession.State.HostLost:
+                GUILayout.Label("The host disconnected. Don't leave: you'll be reconnected as soon as they're back.");
                 break;
             default:
-                GUILayout.Label(isHost ? (m_sessionIsRoom ? "Hosting an online room" : "Hosting on port " + m_session.port) : "Joined. Edit number " + m_session.lastSeq);
+                GUILayout.Label(isHost ? (m_sessionIsRoom ? "Hosting an online room" : "Hosting on port " + m_session.port) : "Joined " + HostName() + "'s session");
                 break;
         }
 
@@ -436,7 +898,7 @@ public class DuetPanel : MonoBehaviour
                 GUILayout.Label("Room code:  " + code.Substring(0, 3) + " " + code.Substring(3));
                 if (GUILayout.Button("Copy room code"))
                     GUIUtility.systemCopyBuffer = code;
-                GUILayout.Label("Your buddy picks Room code in their Duet window, types this in and joins. Works from any network.");
+                GUILayout.Label("Your buddy picks Room code in their Collab window, types this in and joins. Works from any network.");
             }
         }
         else if (isHost)
@@ -457,10 +919,17 @@ public class DuetPanel : MonoBehaviour
                 m_session.isLocked = locked;
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Room size: " + m_session.maxUsers, GUILayout.Width(110));
+            GUILayout.Label("Room size: " + m_session.maxUsers, GUILayout.Width(130));
             float size = GUILayout.HorizontalSlider(m_session.maxUsers, 2, DuetRooms.MaxMembers);
             m_session.maxUsers = Mathf.RoundToInt(size);
             GUILayout.EndHorizontal();
+        }
+
+        List<DuetUser> otherBuilds = m_session.UsersOnOtherBuilds();
+        if (otherBuilds.Count > 0)
+        {
+            GUILayout.Space(8);
+            GUILayout.Label(BuildWarningText(otherBuilds), DuetSkin.richLabel);
         }
 
         GUILayout.Space(8);
@@ -469,14 +938,37 @@ public class DuetPanel : MonoBehaviour
         int kick = -1;
         foreach (DuetUser user in m_session.users)
         {
+            // In each person's own color (or gradient) and style, as on their cursor
             GUILayout.BeginHorizontal();
-            GUILayout.Label("    " + user.name + (user.id == 0 ? " (host)" : string.Empty));
+            GUILayout.Label("    " + RichName(m_session, user.id, user.name) + (user.id == 0 ? " (host)" : string.Empty)
+                + (m_session.IsOnOtherBuild(user) ? "  <color=" + WarningColor + ">(different build)</color>" : string.Empty), DuetSkin.richLabel);
             if (isHost && user.id != 0 && GUILayout.Button("Kick", GUILayout.Width(50)))
                 kick = user.id;
             GUILayout.EndHorizontal();
         }
         if (kick >= 0)
             m_session.Kick(kick);   // After the loop, since kicking changes the list
+
+        // Your name can change mid-session too; everyone's list, cursor tag and the charter credit follow
+        GUILayout.Space(8);
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Your name", GUILayout.Width(80));
+        if (m_renameDraft == null)
+            m_renameDraft = m_username;
+        m_renameDraft = GUILayout.TextField(m_renameDraft, DuetSession.MaxNameLength);
+        string renamed = m_renameDraft.Trim();
+        GUI.enabled = renamed.Length > 0 && renamed != m_username;
+        if (GUILayout.Button("Change", GUILayout.Width(80)))
+        {
+            m_username = renamed;
+            m_renameDraft = renamed;
+            PlayerPrefs.SetString(PrefUsername, m_username);
+            PlayerPrefs.Save();
+            m_session.Rename(m_username);
+            GUIUtility.keyboardControl = 0;
+        }
+        GUI.enabled = true;
+        GUILayout.EndHorizontal();
 
         GUILayout.Space(8);
         DrawColorPicker();
@@ -485,7 +977,8 @@ public class DuetPanel : MonoBehaviour
         if (!isHost && files != null && !files.isComplete)
         {
             GUILayout.Space(8);
-            GUILayout.Label(string.Format("Getting the song's files: {0:0.0} of {1:0.0} MB", files.receivedBytes / 1048576.0, files.totalBytes / 1048576.0));
+            GUILayout.Label(string.Format(files.isCompleteExceptVideo ? "Getting the song's video (you can chart meanwhile): {0:0.0} of {1:0.0} MB" : "Getting the song's files: {0:0.0} of {1:0.0} MB",
+                files.receivedBytes / 1048576.0, files.totalBytes / 1048576.0));
         }
         else if (!isHost && files != null && m_song.missingAudioFiles.Count > 0)
         {
@@ -504,16 +997,138 @@ public class DuetPanel : MonoBehaviour
         if (!isHost)
             GUILayout.Label("Only the host can save the chart or change the audio. Leaving closes the chart.");
 
-        if (GUILayout.Button(isHost ? "End session" : "Leave session"))
+        if (isHost && m_session.isAwaitingRecoveryChart)
+            GUILayout.Label("Back after a crash. When someone from the session comes back, their copy of the chart (with every edit) replaces this one.");
+
+        bool waiting = !isHost && m_session.hostLostSeconds > 0 && m_session.state != DuetSession.State.Connected;
+        if (GUILayout.Button(isHost ? "End session" : waiting ? "Stop waiting and leave" : "Leave session"))
             m_session.Leave();
     }
+
+    string HostName()
+    {
+        DuetUser host = m_session.users.Find(u => u.id == 0);
+        return host != null ? host.name : "the host";
+    }
+
+    // Ctrl+B and Ctrl+I switch your name's bold and italic, Ctrl+G its gradient, Ctrl+R rainbow, and Ctrl+C clears them
+    // all, like Song Properties. Taken here, before the window's text fields see them: Ctrl+I also types a Tab, which
+    // would move to the next field.
+    void HandleNameHotkeys(bool active)
+    {
+        Event e = Event.current;
+        if (!active || e.type != EventType.KeyDown)
+            return;
+
+        bool ctrl = e.control || e.command || Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+        if (!ctrl || e.alt || e.shift)
+            return;
+        if (e.character == '\t')
+        {
+            e.Use();
+            return;
+        }
+
+        switch (e.keyCode)
+        {
+            case KeyCode.B:
+                SetNameStyle(m_nameStyle ^ DuetPresence.NameBold);
+                break;
+            case KeyCode.I:
+                SetNameStyle(m_nameStyle ^ DuetPresence.NameItalic);
+                break;
+            case KeyCode.G:
+                ToggleGradient();
+                break;
+            case KeyCode.R:
+                ToggleRainbow();
+                break;
+            case KeyCode.C:
+                SetNameStyle(0);
+                SetGradient(DuetPresence.NoGradient);
+                if (DuetPresence.IsRainbow(m_color))
+                    ToggleRainbow();
+                return;     // Left for the name field too, so copying still works
+            default:
+                return;
+        }
+        e.Use();
+    }
+
+    void SetNameStyle(int style)
+    {
+        m_nameStyle = style & DuetPresence.NameStyles;
+        PlayerPrefs.SetInt(PrefNameStyle, m_nameStyle);
+    }
+
+    // As the Gradient button: on fades to the last fade color (or a preset), and a rainbow gives way to a color
+    void ToggleGradient()
+    {
+        if (m_gradient != DuetPresence.NoGradient)
+        {
+            SetGradient(DuetPresence.NoGradient);
+            return;
+        }
+        if (DuetPresence.IsRainbow(m_color))
+            SetColor(m_colorBeforeRainbow);
+        Color end;
+        SetGradient(ColorUtility.TryParseHtmlString(m_gradientHex, out end) ? DuetPresence.MakeCustomColor(end) : DuetPresence.ColorCount - 3);
+    }
+
+    // On, as the Rainbow button; off goes back to the color from before
+    void ToggleRainbow()
+    {
+        if (DuetPresence.IsRainbow(m_color))
+        {
+            SetColor(DuetPresence.IsRainbow(m_colorBeforeRainbow) ? 0 : m_colorBeforeRainbow);
+            return;
+        }
+        m_colorBeforeRainbow = m_color;
+        SetColor(DuetPresence.MakeRainbow(m_rainbowSpeed));
+        SetGradient(DuetPresence.NoGradient);   // A rainbow already has every color
+    }
+    int m_colorBeforeRainbow = 0;
 
     void SetColor(int color, bool updateHex = true)
     {
         m_color = color;
         PlayerPrefs.SetInt(PrefColor, m_color);
         if (updateHex)
-            m_hexInput = HexOf(m_color);
+            m_hexInput = SliderHexOf(m_color);
+    }
+
+    void SetGradient(int gradient, bool updateHex = true)
+    {
+        m_gradient = gradient;
+        PlayerPrefs.SetInt(PrefGradient, m_gradient);
+        if (updateHex && gradient != DuetPresence.NoGradient)
+            m_gradientHex = HexOf(gradient);
+    }
+
+    // A button that shows bold or italic text, lit while on
+    GUIStyle m_richButton, m_richButtonOn, m_richButtonSource;
+    GUIStyle RichButton(bool on)
+    {
+        if (m_richButton == null || m_richButtonSource != GUI.skin.button)     // Made again when the skin changes
+        {
+            m_richButtonSource = GUI.skin.button;
+            m_richButton = new GUIStyle(GUI.skin.button);
+            m_richButton.richText = true;
+            m_richButtonOn = new GUIStyle(DuetSkin.swatch);
+            m_richButtonOn.richText = true;
+        }
+        return on ? m_richButtonOn : m_richButton;
+    }
+
+    // Where the custom color sliders start: a rainbow has no one color, so it starts them on white
+    static Color SliderColorOf(int color)
+    {
+        return DuetPresence.IsRainbow(color) ? Color.white : DuetPresence.GetColor(color);
+    }
+
+    static string SliderHexOf(int color)
+    {
+        return DuetPresence.IsRainbow(color) ? "#FFFFFF" : HexOf(color);
     }
 
     static string HexOf(int color)
@@ -531,7 +1146,7 @@ public class DuetPanel : MonoBehaviour
     }
 
     // Your color for your name, cursor and song bar marker, and whether to show other people's ghost notes
-    void DrawColorPicker()
+    void DrawColorPicker(bool showGhostsToggle = true)
     {
         GUILayout.Label("Your color: " + DuetPresence.GetColorName(m_color));
         GUILayout.BeginHorizontal();
@@ -539,27 +1154,99 @@ public class DuetPanel : MonoBehaviour
         for (int i = 0; i < DuetPresence.ColorCount; ++i)
         {
             GUI.backgroundColor = DuetPresence.GetColor(i);
-            if (GUILayout.Toggle(i == m_color, i == m_color ? "*" : " ", GUI.skin.button, GUILayout.Width(36)) && i != m_color)
+            if (GUILayout.Toggle(i == m_color, i == m_color ? "*" : " ", DuetSkin.swatch, GUILayout.MinWidth(16), GUILayout.ExpandWidth(true)) && i != m_color)
                 SetColor(i);
         }
         GUI.backgroundColor = background;
         GUILayout.EndHorizontal();
 
-        // Any color at all, by sliders or by typing its hex code
+        // Any color at all, by sliders or by typing its hex code, or a rainbow
         bool custom = DuetPresence.IsCustomColor(m_color);
+        bool rainbow = DuetPresence.IsRainbow(m_color);
         GUILayout.BeginHorizontal();
-        GUI.backgroundColor = custom ? DuetPresence.GetColor(m_color) : background;
-        m_showCustomColor = GUILayout.Toggle(m_showCustomColor, custom ? "* Custom color" : "Custom color", GUI.skin.button);
+        // The button stays white until a slider or the hex code picks a custom color. The sliders start on the preset
+        // you picked, so it can be fine tuned, or on white for a rainbow.
+        bool customLook = custom || m_showCustomColor;
+        GUI.backgroundColor = custom ? DuetPresence.GetColor(m_color) : customLook ? Color.white : background;
+        bool showCustomColor = GUILayout.Toggle(m_showCustomColor, custom ? "* Custom color" : "Custom color", customLook ? DuetSkin.swatch : GUI.skin.button);
+        if (showCustomColor && !m_showCustomColor)
+            m_hexInput = SliderHexOf(m_color);
+        m_showCustomColor = showCustomColor;
+        GUI.backgroundColor = rainbow ? DuetPresence.GetColor(m_color) : background;
+        if (GUILayout.Toggle(rainbow, rainbow ? "* Rainbow" : "Rainbow", rainbow ? DuetSkin.swatch : GUI.skin.button) && !rainbow)
+            ToggleRainbow();
+
+        // A gradient: the name fades from your color to a second one, letter by letter
+        bool gradient = m_gradient != DuetPresence.NoGradient;
+        GUI.backgroundColor = gradient ? DuetPresence.GetColor(m_gradient) : background;
+        bool wantGradient = GUILayout.Toggle(gradient, gradient ? "* Gradient" : "Gradient", gradient ? DuetSkin.swatch : GUI.skin.button);
+        if (wantGradient != gradient)
+        {
+            if (wantGradient && DuetPresence.IsRainbow(m_color))
+                SetColor(0);
+            Color end;
+            SetGradient(!wantGradient ? DuetPresence.NoGradient
+                : ColorUtility.TryParseHtmlString(m_gradientHex, out end) ? DuetPresence.MakeCustomColor(end) : DuetPresence.ColorCount - 3);
+        }
         GUI.backgroundColor = background;
         GUILayout.EndHorizontal();
 
+        if (m_gradient != DuetPresence.NoGradient)
+        {
+            GUILayout.Label("Fades to: " + DuetPresence.GetColorName(m_gradient));
+            GUILayout.BeginHorizontal();
+            for (int i = 0; i < DuetPresence.ColorCount; ++i)
+            {
+                GUI.backgroundColor = DuetPresence.GetColor(i);
+                if (GUILayout.Toggle(i == m_gradient, i == m_gradient ? "*" : " ", DuetSkin.swatch, GUILayout.MinWidth(16), GUILayout.ExpandWidth(true)) && i != m_gradient)
+                    SetGradient(i);
+            }
+            GUI.backgroundColor = background;
+            GUILayout.Label("Hex", GUILayout.Width(36));
+            string hex = GUILayout.TextField(m_gradientHex, 7);
+            GUILayout.EndHorizontal();
+            if (hex != m_gradientHex)
+            {
+                m_gradientHex = hex;
+                Color typed;
+                if (ColorUtility.TryParseHtmlString(hex.StartsWith("#") ? hex : "#" + hex, out typed) && hex.TrimStart('#').Length == 6)
+                    SetGradient(DuetPresence.MakeCustomColor(typed), false);
+            }
+        }
+
+        // Bold and italic, for your name everywhere it shows (list, cursor tag, chat, charter credit)
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Name style", GUILayout.Width(85));
+        bool bold = (m_nameStyle & DuetPresence.NameBold) != 0;
+        bool italic = (m_nameStyle & DuetPresence.NameItalic) != 0;
+        bool newBold = GUILayout.Toggle(bold, "<b>Bold</b>", RichButton(bold));
+        bool newItalic = GUILayout.Toggle(italic, "<i>Italic</i>", RichButton(italic));
+        GUILayout.EndHorizontal();
+        if (newBold != bold || newItalic != italic)
+            SetNameStyle((newBold ? DuetPresence.NameBold : 0) | (newItalic ? DuetPresence.NameItalic : 0));
+
+        if (rainbow)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Speed " + DuetPresence.RainbowSpeed(m_color), GUILayout.Width(85));
+            int speed = Mathf.RoundToInt(GUILayout.HorizontalSlider(DuetPresence.RainbowSpeed(m_color), 1, DuetPresence.MaxRainbowSpeed));
+            GUILayout.EndHorizontal();
+            if (speed != DuetPresence.RainbowSpeed(m_color))
+            {
+                m_rainbowSpeed = speed;
+                PlayerPrefs.SetInt(PrefRainbowSpeed, speed);
+                SetColor(DuetPresence.MakeRainbow(speed));
+            }
+        }
+
         if (m_showCustomColor)
         {
-            Color current = DuetPresence.GetColor(m_color);
+            Color current = SliderColorOf(m_color);
             float r = ColorSlider("Red", current.r);
             float g = ColorSlider("Green", current.g);
             float b = ColorSlider("Blue", current.b);
-            if (r != current.r || g != current.g || b != current.b)
+            // Compared at the sliders' own precision, so only a real slider move picks a custom color
+            if (r != Mathf.Round(current.r * 255) / 255f || g != Mathf.Round(current.g * 255) / 255f || b != Mathf.Round(current.b * 255) / 255f)
                 SetColor(DuetPresence.MakeCustomColor(new Color(r, g, b)));
 
             GUILayout.BeginHorizontal();
@@ -574,6 +1261,9 @@ public class DuetPanel : MonoBehaviour
                     SetColor(DuetPresence.MakeCustomColor(typed), false);
             }
         }
+
+        if (!showGhostsToggle)
+            return;
 
         bool showGhosts = GUILayout.Toggle(m_showGhosts, " Show other people's ghost notes");
         if (showGhosts != m_showGhosts)
@@ -623,6 +1313,7 @@ public class DuetPanel : MonoBehaviour
         if (m_sessionIsRoom)
         {
             m_session = DuetSession.Host(m_song, m_username, DuetRooms.provider.CreateRoom(), "Opening an online room");
+            m_savedRehost = null;
             return;
         }
 
@@ -630,6 +1321,7 @@ public class DuetPanel : MonoBehaviour
         {
             m_session = DuetSession.Host(m_song, m_username, port, m_password);
             m_localAddresses = null;
+            m_savedRehost = null;
         }
         catch (SocketException e)
         {
@@ -656,9 +1348,11 @@ public class DuetPanel : MonoBehaviour
             return;
         }
 
-        if (!m_editor.EditCheck())
-            return;     // The user cancelled when asked about unsaved changes
+        m_editor.EditCheckThen(() => Join(useRooms, code, port));
+    }
 
+    void Join(bool useRooms, string code, int port)
+    {
 
         m_sessionIsRoom = useRooms;
         m_unloadedAfterSession = false;
@@ -667,6 +1361,7 @@ public class DuetPanel : MonoBehaviour
         if (m_sessionIsRoom)
         {
             m_session = DuetSession.Join(m_song, m_username, DuetRooms.provider.JoinRoom(code), "Looking for room " + code, code);
+            m_session.reconnect = () => DuetRooms.provider.JoinRoom(code);
         }
         else
         {

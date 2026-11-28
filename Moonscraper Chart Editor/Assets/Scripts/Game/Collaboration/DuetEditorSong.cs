@@ -45,6 +45,23 @@ public class DuetEditorSong : IDuetSongHost, ISongEditChangeTarget
         }
     }
 
+    // Compared by reference: opening or making a song always gives the editor a new Song
+    Song m_lastSong;
+    int m_songNumber = 0;
+
+    public int songNumber
+    {
+        get
+        {
+            if (m_editor.currentSong != m_lastSong)
+            {
+                m_lastSong = m_editor.currentSong;
+                ++m_songNumber;
+            }
+            return m_songNumber;
+        }
+    }
+
     public bool isBusy
     {
         get { return m_tracker.hasPendingEdit || m_editor.isLoadingCollaborationSong || m_editor.services.loadingTasksManager.isRunningTask; }
@@ -67,6 +84,17 @@ public class DuetEditorSong : IDuetSongHost, ISongEditChangeTarget
         m_editor.currentSong.UpdateAllChartCaches();
         m_editor.songObjectPoolManager.SetAllPoolsDirty();
         m_editor.selectedObjectsManager.TryFindAndSelectSongObjects(selection);
+
+        // Noted in the Collab Logs, so an edit that seems not to arrive can be traced
+        int added = 0, deleted = 0, modified = 0;
+        foreach (SongEditChange change in changes)
+        {
+            if (change.type == SongEditChange.Type.Add) ++added;
+            else if (change.type == SongEditChange.Type.Delete) ++deleted;
+            else ++modified;
+        }
+        UnityEngine.Debug.Log(string.Format("Duet: {0} an edit ({1} added, {2} deleted, {3} changed) while {4}",
+            success ? "applied" : "couldn't apply", added, deleted, modified, m_editor.currentState));
 
         if (success)
         {
@@ -122,13 +150,39 @@ public class DuetEditorSong : IDuetSongHost, ISongEditChangeTarget
 
     public List<string> GetSongFilePaths()
     {
+        string folder;
+        List<string> audio;
+        GetSongFileSources(out folder, out audio);
+        return DuetFiles.FindSongFiles(folder, audio);
+    }
+
+    public void GetSongFileSources(out string chartFolder, out List<string> audioPaths)
+    {
         Song song = m_editor.currentSong;
-        List<string> audio = new List<string>();
+        audioPaths = new List<string>();
         foreach (Song.AudioInstrument instrument in EnumX<Song.AudioInstrument>.Values)
-            audio.Add(song.GetAudioLocation(instrument));
+            audioPaths.Add(song.GetAudioLocation(instrument));
 
         string chartFile = m_editor.currentChartFile;
-        return DuetFiles.FindSongFiles(string.IsNullOrEmpty(chartFile) ? null : Path.GetDirectoryName(chartFile), audio);
+        chartFolder = string.IsNullOrEmpty(chartFile) ? null : Path.GetDirectoryName(chartFile);
+    }
+
+    public Dictionary<Song.AudioInstrument, string> GetAudioFileNames()
+    {
+        Dictionary<Song.AudioInstrument, string> fileNames = new Dictionary<Song.AudioInstrument, string>();
+        Song song = m_editor.currentSong;
+        foreach (Song.AudioInstrument audio in EnumX<Song.AudioInstrument>.Values)
+        {
+            string location = song.GetAudioLocation(audio);
+            if (!string.IsNullOrEmpty(location))
+                fileNames[audio] = Path.GetFileName(location);
+        }
+        return fileNames;
+    }
+
+    public void SetAudioFileNames(Dictionary<Song.AudioInstrument, string> fileNames)
+    {
+        m_audioFileNames = new Dictionary<Song.AudioInstrument, string>(fileNames);
     }
 
     public void UseSongFiles(Dictionary<string, string> localPaths)
@@ -136,6 +190,12 @@ public class DuetEditorSong : IDuetSongHost, ISongEditChangeTarget
         m_songFiles = new Dictionary<string, string>(localPaths, System.StringComparer.OrdinalIgnoreCase);
 
         Song song = m_editor.currentSong;
+        // Stems the host no longer has go quiet here too
+        foreach (Song.AudioInstrument audio in EnumX<Song.AudioInstrument>.Values)
+        {
+            if (!m_audioFileNames.ContainsKey(audio))
+                song.SetAudioLocation(audio, string.Empty);
+        }
         missingAudioFiles.Clear();
         foreach (KeyValuePair<Song.AudioInstrument, string> pair in m_audioFileNames)
         {
@@ -171,6 +231,19 @@ public class DuetEditorSong : IDuetSongHost, ISongEditChangeTarget
         snapshot.chartText = File.ReadAllText(path);
 
         return snapshot;
+    }
+
+    public void LoadRecoveredChart(string chartText)
+    {
+        string path = Path.Combine(WorkingDirectory, "recovered" + MsceIOHelper.FileExtention);
+        File.WriteAllText(path, chartText);
+        Song song = ChartReader.ReadChart(path);
+
+        // The audio is the host's own, as already open, never a path written in someone else's chart
+        foreach (Song.AudioInstrument audio in EnumX<Song.AudioInstrument>.Values)
+            song.SetAudioLocation(audio, m_editor.currentSong.GetAudioLocation(audio));
+
+        m_editor.LoadCollaborationSong(song, false, true, true);
     }
 
     public void LoadSnapshot(DuetSongSnapshot snapshot, bool isResync)

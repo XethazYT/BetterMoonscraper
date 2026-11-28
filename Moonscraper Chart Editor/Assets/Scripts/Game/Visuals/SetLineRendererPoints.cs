@@ -9,10 +9,12 @@ using UnityEngine;
 [ExecuteInEditMode]
 public class SetLineRendererPoints : MonoBehaviour {
     const float MIN = -0.5f, MAX = 0.5f;
+    const int MaxPoints = 150;
     public int iterationsPerUnit = 1000;
 
     LineRenderer lineRen;
     Vector3 prevScale;
+    float prevWidth;
 
 	// Use this for initialization
 	void Start () {
@@ -26,16 +28,25 @@ public class SetLineRendererPoints : MonoBehaviour {
     }
 	
 	public void UpdateLineRendererPoints () {
-        if (transform.localScale != prevScale)
+        float width = Mathf.Max(1, lineRen.widthMultiplier);
+        if (transform.localScale != prevScale || width != prevWidth)
         {
             if (iterationsPerUnit <= 0)
                 iterationsPerUnit = 1;
 
-            int totalIterations = (int)(iterationsPerUnit * transform.localScale.y);
+            // Points are spaced by the line's width, so a wide open sustain gets the same shape as a fret sustain.
+            // A held sustain stopped being drawn at all once it had several hundred points, as on a long highway, so
+            // long sustains are capped at MaxPoints and the whammy wobble is just spread a little wider.
+            int totalIterations = (int)(iterationsPerUnit * transform.localScale.y / width);
+            if (totalIterations < 1)
+                totalIterations = 1;   // A single point draws nothing
+            else if (totalIterations > MaxPoints)
+                totalIterations = MaxPoints;
 
             SetPoints(totalIterations);
         }
         prevScale = transform.localScale;
+        prevWidth = width;
     }
 
     void SetPoints (int totalIterations)

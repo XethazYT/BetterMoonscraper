@@ -422,11 +422,8 @@ namespace MoonscraperChartEditor.Song
         {
             get
             {
-                Note seperatePrevious = previousSeperateNote;
-
-                if ((seperatePrevious == null) || (seperatePrevious != null && mask == seperatePrevious.mask))
-                    return true;
-
+                // BetterMoonscraper: any note can be forced. A note the same as the one before can be, so two HOPOs of one
+                // color can sit next to each other, and so can the chart's first note (Clone Hero plays it as a HOPO).
                 return false;
             }
         }

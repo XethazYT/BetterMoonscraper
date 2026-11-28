@@ -6304,7 +6304,7 @@ PrefabInstance:
     - target: {fileID: 2251066575394956857, guid: 4b9fb9c23f4a6a141a913978aaf17813,
         type: 3}
       propertyPath: m_OnClick.m_PersistentCalls.m_Calls.Array.data[0].m_Arguments.m_StringArgument
-      value: https://www.youtube.com/user/FireFox2000000
+      value: https://www.youtube.com/@xethaz8088
       objectReference: {fileID: 0}
     - target: {fileID: 2251066575394956857, guid: 4b9fb9c23f4a6a141a913978aaf17813,
         type: 3}
@@ -12483,7 +12483,7 @@ PrefabInstance:
     - target: {fileID: 2251066575394956857, guid: 4b9fb9c23f4a6a141a913978aaf17813,
         type: 3}
       propertyPath: m_OnClick.m_PersistentCalls.m_Calls.Array.data[0].m_Arguments.m_StringArgument
-      value: https://github.com/FireFox2000000/Moonscraper-Chart-Editor
+      value: https://github.com/xethazyt-ai/BetterMoonscrapper
       objectReference: {fileID: 0}
     - target: {fileID: 2251066575394956857, guid: 4b9fb9c23f4a6a141a913978aaf17813,
         type: 3}
@@ -32250,7 +32250,7 @@ PrefabInstance:
     - target: {fileID: 2251066575189609905, guid: 4b9fb9c23f4a6a141a913978aaf17813,
         type: 3}
       propertyPath: m_Text
-      value: MOONSCRAPER DISCORD SERVER
+      value: "DR\u2606NER VILLAGE DISCORD"
       objectReference: {fileID: 0}
     - target: {fileID: 2251066575189609905, guid: 4b9fb9c23f4a6a141a913978aaf17813,
         type: 3}
@@ -32435,7 +32435,7 @@ PrefabInstance:
     - target: {fileID: 2251066575394956857, guid: 4b9fb9c23f4a6a141a913978aaf17813,
         type: 3}
       propertyPath: m_OnClick.m_PersistentCalls.m_Calls.Array.data[0].m_Arguments.m_StringArgument
-      value: https://discord.gg/bjsKTwd
+      value: https://discord.gg/v7nmWt7A2x
       objectReference: {fileID: 0}
     - target: {fileID: 2251066575394956857, guid: 4b9fb9c23f4a6a141a913978aaf17813,
         type: 3}
@@ -32529,7 +32529,7 @@ PrefabInstance:
     - target: {fileID: 114818522284670470, guid: e059237f4ab0a8341a8610f2299fa390,
         type: 3}
       propertyPath: m_Options.m_Options.Array.data[2].m_Text
-      value: About Moonscraper
+      value: About BetterMoonscraper
       objectReference: {fileID: 0}
     - target: {fileID: 114818522284670470, guid: e059237f4ab0a8341a8610f2299fa390,
         type: 3}
@@ -33189,7 +33189,7 @@ PrefabInstance:
     - target: {fileID: 114929707378805138, guid: e059237f4ab0a8341a8610f2299fa390,
         type: 3}
       propertyPath: menuEvent.Array.data[0].m_PersistentCalls.m_Calls.Array.data[1].m_MethodName
-      value: EnableMenu
+      value: EnableMenuAfterNew
       objectReference: {fileID: 0}
     - target: {fileID: 114929707378805138, guid: e059237f4ab0a8341a8610f2299fa390,
         type: 3}
@@ -46797,7 +46797,7 @@ MonoBehaviour:
     m_HorizontalOverflow: 0
     m_VerticalOverflow: 1
     m_LineSpacing: 1
-  m_Text: "www.un4seen.com\n\nBASS 2.4\nCopyright (c) 1999-2016 Un4seen Developments
+  m_Text: "The Clone Hero Community\n\n----------------------------------------------------------------------------------------\n\nwww.un4seen.com\n\nBASS 2.4\nCopyright (c) 1999-2016 Un4seen Developments
     Ltd. All rights reserved.\n\n----------------------------------------------------------------------------------------\n\nBASS.NET
     API: Copyright 2005-2016 by radio42, Author: Bernd Niedergesaess  (bn@radio42.com).
     All rights reserved. \nBASS.NET is the property of radio42 and is protected by
@@ -48495,7 +48495,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f5c0ab58318aecc4eaa4dcc58b4050ba, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  productName: Moonscraper Chart Editor
+  productName: BetterMoonscraper
 --- !u!114 &2052858830
 MonoBehaviour:
   m_ObjectHideFlags: 0

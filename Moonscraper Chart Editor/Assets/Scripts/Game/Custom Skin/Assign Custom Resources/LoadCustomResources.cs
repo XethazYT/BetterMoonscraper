@@ -138,12 +138,15 @@ public class LoadCustomResources : MonoBehaviour {
 
         Debug.Log("Loading skin from directory " + skinDirectory);
 
+        CustomizationPrefs.RemoveOldNoteSkin();
+
         if (Directory.Exists(skinDirectory))
         {
             SetupResourcesToLoad();
 
             // Collect all the files
-            string[] filepaths = GetAllFiles(skinDirectory).ToArray();
+            List<string> allFiles = GetAllFiles(skinDirectory);
+            string[] filepaths = allFiles.ToArray();
             Dictionary<string, string> filepathsDictionary = new Dictionary<string, string>();
 
             int bgCount = 0;

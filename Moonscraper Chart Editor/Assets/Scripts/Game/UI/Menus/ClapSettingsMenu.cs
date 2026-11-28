@@ -32,6 +32,8 @@ public class ClapSettingsMenu : DisplayMenu
         toggleValueChangedBlockingEnabled = false;
     }
 
+    // The clap volume slider is in Settings > Audio, under Music Vol
+
     void InitClapToggle(Toggle toggle, GameSettings.ClapToggle setting)
     {
         if (setting.HasFlag(GameSettings.ClapToggle.HOPO) 

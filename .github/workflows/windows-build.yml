@@ -1,4 +1,4 @@
-# Builds a Windows x64 copy of Moonscraper and publishes it as a GitHub release,
+# Builds a Windows x64 copy of BetterMoonscraper and publishes it as a GitHub release,
 # so testers can download it without installing Unity.
 #
 # master        -> release "latest-build"
@@ -19,7 +19,7 @@ concurrency:
 
 env:
   PROJECT_PATH: Moonscraper Chart Editor
-  ZIP_NAME: Moonscraper-Chart-Editor-Windows-x64.zip
+  ZIP_NAME: BetterMoonscraper-Windows-x64.zip
 
 jobs:
   build:
@@ -104,10 +104,28 @@ jobs:
           test -f "$PROJECT_PATH/EOS/EOSSDK-Win64-Shipping.dll"
           test -d "$PROJECT_PATH/Assets/Plugins/EOS/Source"
 
-          printf 'ProductId=%s\nSandboxId=%s\nDeploymentId=%s\nClientId=%s\nClientSecret=%s\n' \
-            "$EOS_PRODUCT_ID" "$EOS_SANDBOX_ID" "$EOS_DEPLOYMENT_ID" "$EOS_CLIENT_ID" "$EOS_CLIENT_SECRET" > "$PROJECT_PATH/EOS/credentials.txt"
-          printf -- '-define:DUET_EOS\n-define:EOS_DYNAMIC_BINDINGS\n' > "$PROJECT_PATH/Assets/csc.rsp"
+          # Compile the keys into the game, masked with fresh random bytes each build, instead of shipping credentials.txt
+          python3 - "$PROJECT_PATH/Assets/Scripts/Game/Collaboration/Eos/DuetEosKeys.cs" <<'PY'
+          import os, sys
+          names = ["EOS_PRODUCT_ID", "EOS_SANDBOX_ID", "EOS_DEPLOYMENT_ID", "EOS_CLIENT_ID", "EOS_CLIENT_SECRET"]
+          mask = os.urandom(61)
+          def masked(n, text):
+              data = text.encode("ascii")
+              return ", ".join(str(b ^ mask[(i + n * 7) % len(mask)]) for i, b in enumerate(data))
+          rows = ",\n        ".join("new byte[] { %s }" % masked(n, os.environ[name]) for n, name in enumerate(names))
+          with open(sys.argv[1], "w") as f:
+              f.write("// Made by the GitHub build, never committed\n#if DUET_EOS && DUET_EOS_EMBEDDED\n")
+              f.write("static class DuetEosKeys\n{\n")
+              f.write("    public static readonly byte[] Mask = { %s };\n" % ", ".join(str(b) for b in mask))
+              f.write("    public static readonly byte[][] Values =\n    {\n        %s\n    };\n}\n#endif\n" % rows)
+          PY
+          printf -- '-define:DUET_EOS\n-define:EOS_DYNAMIC_BINDINGS\n-define:DUET_EOS_EMBEDDED\n' > "$PROJECT_PATH/Assets/csc.rsp"
+          rm -f "$PROJECT_PATH/EOS/credentials.txt"
           echo "Room codes enabled"
+
+      # Lets Collab Mode tell people when they're on different builds
+      - name: Stamp the build with its commit
+        run: echo "$GITHUB_SHA" > "$PROJECT_PATH/Assets/Resources/BuildId.txt"
 
       - name: Build Windows x64
         uses: game-ci/unity-builder@v4
@@ -144,7 +162,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: UnityApplicationPatcher-1.0.6-Win
+          sparse-checkout: |
+            UnityApplicationPatcher-1.0.6-Win
+            Moonscraper Chart Editor/ProjectSettings
 
       - uses: actions/download-artifact@v4
         with:
@@ -160,13 +180,92 @@ jobs:
           & $patcher -windows -applicationPath "$($app.FullName)"
           # 0 = patched, 183 = already patched
           if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 183) { throw "Patcher failed with exit code $LASTEXITCODE" }
-          Compress-Archive -Path "$($app.FullName)" -DestinationPath $env:ZIP_NAME
           "APP_FOLDER=$($app.Name)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Code signing gets rid of Windows' blue "Windows protected your PC" screen once the signature has built up
+      # reputation. Off until one of these is set up (see SIGNING.md); without them the build is simply unsigned.
+      #   SignPath Foundation (free for open source): secrets SIGNPATH_API_TOKEN, SIGNPATH_ORGANIZATION_ID
+      #   Azure Trusted Signing (paid): secrets AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
+      #     AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE
+      - name: Check code signing setup
+        id: signing
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+        run: |
+          $signpath = [bool]$env:SIGNPATH_API_TOKEN -and [bool]$env:SIGNPATH_ORGANIZATION_ID
+          $azure = -not $signpath -and [bool]$env:AZURE_CLIENT_SECRET -and [bool]$env:AZURE_SIGNING_ACCOUNT
+          "signpath=$($signpath.ToString().ToLower())" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "azure=$($azure.ToString().ToLower())" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if ($signpath) { "Signing with SignPath" } elseif ($azure) { "Signing with Azure Trusted Signing" } else { "::notice::No code signing set up, so this build is unsigned (see SIGNING.md)" }
+
+      - name: Upload unsigned app for SignPath
+        if: steps.signing.outputs.signpath == 'true'
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-app
+          path: ci-build/
+          retention-days: 1
+
+      - name: Sign with SignPath
+        if: steps.signing.outputs.signpath == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'BetterMoonscraper' }}
+          signing-policy-slug: ${{ github.ref_name == 'master' && (vars.SIGNPATH_RELEASE_POLICY || 'release-signing') || (vars.SIGNPATH_TEST_POLICY || 'test-signing') }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION || 'initial' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed
+
+      - name: Use the signed files
+        if: steps.signing.outputs.signpath == 'true'
+        shell: pwsh
+        run: |
+          robocopy signed ci-build /E /IS /IT /NFL /NDL /NJH /NJS
+          if ($LASTEXITCODE -ge 8) { throw "Copying the signed files failed ($LASTEXITCODE)" }
+          $global:LASTEXITCODE = 0
+
+      - name: Sign with Azure Trusted Signing
+        if: steps.signing.outputs.azure == 'true'
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: ci-build/${{ env.APP_FOLDER }}
+          files-folder-filter: exe,dll
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Zip the app
+        shell: pwsh
+        run: |
+          $app = Join-Path ci-build $env:APP_FOLDER
+          # The license and notices have to ship with every copy (BSD 3-Clause, and the BASS and EOS terms)
+          foreach ($notice in "LICENSE.txt", "THIRD-PARTY-NOTICES.txt") {
+            if (-not (Test-Path (Join-Path $app $notice))) { throw "$notice is missing from the build" }
+          }
+          $exe = Get-ChildItem $app -Filter *.exe | Where-Object { $_.Name -notlike "UnityCrashHandler*" } | Select-Object -First 1
+          if ($exe) { "Signature of $($exe.Name): $((Get-AuthenticodeSignature $exe.FullName).Status)" }
+          Compress-Archive -Path $app -DestinationPath $env:ZIP_NAME
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Moonscraper-Windows-x64
+          name: BetterMoonscraper-Windows-x64
           path: ${{ env.ZIP_NAME }}
 
       - name: Publish release
@@ -181,10 +280,34 @@ jobs:
           $notes = @"
           Automatic Windows build of ``$branch`` at $short (run #${{ github.run_number }}).
 
-          Download **$env:ZIP_NAME**, unzip it, and run ``Moonscraper Chart Editor.exe`` inside the ``$env:APP_FOLDER`` folder. No Unity install needed.
+          Download **$env:ZIP_NAME**, unzip it, and run ``BetterMoonscraper.exe`` inside the ``$env:APP_FOLDER`` folder. No Unity install needed.
           "@
           gh release delete $tag --yes --cleanup-tag 2>$null
           $global:LASTEXITCODE = 0
           gh release create $tag $env:ZIP_NAME --target $sha --prerelease --title "Windows build: $branch ($short)" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
           "Download: ${{ github.server_url }}/${{ github.repository }}/releases/download/$tag/$env:ZIP_NAME" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      # The in-app updater (Help > Updates) only looks at full releases named after a version, such as v1.0.1.
+      # Raising bundleVersion in ProjectSettings and pushing to master makes one, once per version.
+      - name: Publish version release
+        if: github.ref_name == 'master'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $line = Select-String -Path "Moonscraper Chart Editor/ProjectSettings/ProjectSettings.asset" -Pattern '^\s*bundleVersion:\s*(\S+)' | Select-Object -First 1
+          if (-not $line) { throw "No bundleVersion in ProjectSettings.asset" }
+          $version = $line.Matches[0].Groups[1].Value
+          $tag = "v$version"
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { "$tag already released, nothing to do"; $global:LASTEXITCODE = 0; exit 0 }
+          $global:LASTEXITCODE = 0
+          $notes = @"
+          BetterMoonscraper $tag.
+
+          Download **$env:ZIP_NAME**, unzip it, and run ``BetterMoonscraper.exe`` inside the ``$env:APP_FOLDER`` folder. Already have it? Help > Updates installs this version for you.
+          "@
+          gh release create $tag $env:ZIP_NAME --target "${{ github.sha }}" --latest --title "BetterMoonscraper $tag" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          "Version release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$tag" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

@@ -94,6 +94,7 @@ public class GroupSelectPanelController : MonoBehaviour
         }
 
         editor = ChartEditor.Instance;
+        BuildStepInfo();
         editor.events.chartReloadedEvent.Register(UpdateUIActiveness);
         editor.events.lanesChangedEvent.Register(OnLanesChanged);
         editor.events.drumsModeOptionChangedEvent.Register(UpdateUIActiveness);
@@ -120,6 +121,124 @@ public class GroupSelectPanelController : MonoBehaviour
     {
         if (!Services.IsTyping && !Globals.modifierInputActive)
             UpdateShortcuts();
+
+        UpdateStepInfo();
+
+        // Its own key (Ctrl+E by default), which holds a modifier, so it's checked outside the shortcuts above
+        if (!Services.IsTyping && MSChartEditorInput.GetInputDown(MSChartEditorInputActions.EqualSpacing))
+            EqualiseNoteSpacing();
+    }
+
+    // "Step- 16" and "NPS- 13.33" above Flags-, for the selected notes
+    Text m_stepText;
+    Text m_npsText;
+    int m_stepInfoCount = -1;
+    uint m_stepInfoFirst, m_stepInfoLast;
+    float m_stepInfoCheckedAt;
+
+    void BuildStepInfo()
+    {
+        Text flags = null;
+        foreach (Text text in GetComponentsInChildren<Text>(true))
+        {
+            if (text.text.Trim() == "Flags-")
+                flags = text;
+        }
+        if (!flags)
+        {
+            Debug.LogWarning("Selection panel layout has changed, so the step and notes per second weren't added");
+            return;
+        }
+
+        int index = flags.transform.GetSiblingIndex();
+        m_stepText = MakeInfoText(flags, "Step Info", index);
+        m_npsText = MakeInfoText(flags, "NPS Info", index + 1);
+    }
+
+    static Text MakeInfoText(Text template, string name, int siblingIndex)
+    {
+        Text text = Instantiate(template, template.transform.parent);
+        text.name = name;
+        text.text = string.Empty;
+        text.horizontalOverflow = HorizontalWrapMode.Overflow;
+        text.transform.SetSiblingIndex(siblingIndex);
+        return text;
+    }
+
+    void UpdateStepInfo()
+    {
+        if (!m_stepText || !editor)
+            return;
+
+        // Only worked out again when the selection looks different, or every half second (the BPM may change)
+        IList<SongObject> selected = editor.selectedObjectsManager.currentSelectedObjects;
+        uint first = selected.Count > 0 ? selected[0].tick : 0;
+        uint last = selected.Count > 0 ? selected[selected.Count - 1].tick : 0;
+        if (selected.Count == m_stepInfoCount && first == m_stepInfoFirst && last == m_stepInfoLast && Time.unscaledTime - m_stepInfoCheckedAt < 0.5f)
+            return;
+        m_stepInfoCount = selected.Count;
+        m_stepInfoFirst = first;
+        m_stepInfoLast = last;
+        m_stepInfoCheckedAt = Time.unscaledTime;
+
+        // Chords count once, as in Clone Hero
+        List<Note> positions = new List<Note>();
+        foreach (SongObject songObject in selected)
+        {
+            Note note = songObject as Note;
+            if (note != null && (positions.Count == 0 || positions[positions.Count - 1].tick != note.tick))
+                positions.Add(note);
+        }
+        positions.Sort((a, b) => a.tick.CompareTo(b.tick));
+        for (int i = positions.Count - 1; i > 0; --i)
+        {
+            if (positions[i].tick == positions[i - 1].tick)
+                positions.RemoveAt(i);
+        }
+
+        m_stepText.text = "Step- " + StepText(positions);
+        m_npsText.text = "NPS- " + NpsText(positions);
+    }
+
+    // The step the notes are spaced at, like the Step box: notes per four beats. Gaps may be a tick out from rounding
+    // (sevenths and the like), but anything more and the notes aren't all on one step.
+    string StepText(List<Note> positions)
+    {
+        if (positions.Count < 2)
+            return "N/A";
+
+        uint smallest = uint.MaxValue, largest = 0;
+        for (int i = 1; i < positions.Count; ++i)
+        {
+            uint gap = positions[i].tick - positions[i - 1].tick;
+            smallest = System.Math.Min(smallest, gap);
+            largest = System.Math.Max(largest, gap);
+        }
+        if (largest - smallest > 1 || smallest == 0)
+            return "N/A";
+
+        // Steps that don't divide into ticks (72 at 192 a beat is 10.67 ticks) get rounded note by note, so the
+        // span can be up to a tick off what the step would give and still be that step
+        uint span = positions[positions.Count - 1].tick - positions[0].tick;
+        double wholeNote = editor.currentSong.resolution * 4;
+        double step = wholeNote * (positions.Count - 1) / span;
+        double rounded = System.Math.Round(step);
+        if (rounded > 0 && System.Math.Abs(wholeNote / rounded * (positions.Count - 1) - span) <= 1)
+            return ((int)rounded).ToString();
+        return step.ToString("0.##");
+    }
+
+    // Notes per second through the selection: how many notes follow the first, over the time from the first to the
+    // last, so even 16ths at 200 BPM read 13.33. Chords count as one note.
+    static string NpsText(List<Note> positions)
+    {
+        if (positions.Count < 2)
+            return "N/A";
+
+        double seconds = positions[positions.Count - 1].time - positions[0].time;
+        if (seconds <= 0)
+            return "N/A";
+        return ((positions.Count - 1) / seconds).ToString("0.##");
     }
 
     void OnLanesChanged(in int laneCount)
@@ -437,6 +556,68 @@ public class GroupSelectPanelController : MonoBehaviour
         }
     }
 
+    // The gap Equal Spacing puts between notes. Charters think of a fast pattern as so many notes from one line on
+    // the highway to the next (the lines are every half beat in x/4): 9 notes per line is step 72, and each extra
+    // note adds 8. So the pattern is fitted to whole line gaps, with the next line where the note after the last
+    // one would go, and how far the notes were dragged doesn't change the step. The last note may sit anywhere from
+    // one gap short of the line to on it, so the line count is the one that range fits best. Slower patterns (a
+    // note per line or less, or too few notes to tell) snap to the nearest step in 8s, or 1, 2, 3, 4, 6 or 12.
+    // A last note already on a line stays there, with the notes spread evenly up to it (9 notes over one line is
+    // step 64), as long as that spacing is a whole step; otherwise the rule above applies.
+    double EqualSpacingGap(uint startTick, uint tickDiff, int totalNotes)
+    {
+        Song song = editor.currentSong;
+        double wholeNote = song.resolution * 4;
+        var timeSignatures = song.timeSignatures;
+        TimeSignature ts = timeSignatures[SongObjectHelper.FindClosestPositionRoundedDown(startTick, timeSignatures)];
+        double lineGap = song.resolution * 2.0 / System.Math.Max(1u, ts.denominator);
+
+        int gaps = totalNotes - 1;
+        const double OnLineTicks = 1;   // Rounding when a note was placed on the line
+        double fromLine = (startTick + tickDiff - ts.tick) % lineGap;
+        bool lastOnLine = System.Math.Min(fromLine, lineGap - fromLine) <= OnLineTicks;
+        if (lastOnLine && tickDiff > 0)
+        {
+            double step = wholeNote * gaps / tickDiff;
+            double wholeStep = System.Math.Round(step);
+            if (wholeStep >= 1 && System.Math.Abs(wholeNote * gaps / wholeStep - tickDiff) <= OnLineTicks)
+                return (double)tickDiff / gaps;
+        }
+
+        int bestLines = 1;
+        double bestMiss = double.MaxValue;
+        for (int lines = 1; lines < gaps; ++lines)
+        {
+            double shortest = lineGap * lines * gaps / totalNotes, longest = lineGap * lines;
+            double miss = tickDiff < shortest ? shortest - tickDiff : tickDiff > longest ? tickDiff - longest : 0;
+            if (miss < bestMiss)
+            {
+                bestMiss = miss;
+                bestLines = lines;
+            }
+        }
+        double lineFit = lineGap * bestLines / totalNotes;
+        if (bestMiss < lineFit / 2)
+            return lineFit;
+
+        double best = wholeNote / 8;
+        bestMiss = double.MaxValue;
+        List<int> steps = new List<int>() { 1, 2, 3, 4, 6, 12 };
+        for (int step = 8; wholeNote / step >= 1; step += 8)
+            steps.Add(step);
+        foreach (int step in steps)
+        {
+            double spacing = wholeNote / step;
+            double miss = System.Math.Abs(spacing * gaps - tickDiff);
+            if (miss < bestMiss)
+            {
+                bestMiss = miss;
+                best = spacing;
+            }
+        }
+        return best;
+    }
+
     public void EqualiseNoteSpacing()
     {
         List<SongObject> notesToDelete = new List<SongObject>();
@@ -445,6 +626,7 @@ public class GroupSelectPanelController : MonoBehaviour
         uint? startTickMaybe = null;
         uint? endTickMaybe = null;
         int totalNotes = 0;
+        uint smallestGap = uint.MaxValue, largestGap = 0;
         foreach (ChartObject chartObject in editor.selectedObjectsManager.currentSelectedObjects)
         {
             if (chartObject.classID == (int)SongObject.ID.Note)
@@ -457,19 +639,25 @@ public class GroupSelectPanelController : MonoBehaviour
                 if (!endTickMaybe.HasValue || chartObject.tick > endTickMaybe.Value)
                 {
                     ++totalNotes;   // Only 1 note for chords
+                    if (endTickMaybe.HasValue)
+                    {
+                        smallestGap = System.Math.Min(smallestGap, chartObject.tick - endTickMaybe.Value);
+                        largestGap = System.Math.Max(largestGap, chartObject.tick - endTickMaybe.Value);
+                    }
                 }
 
                 endTickMaybe = chartObject.tick;
             }
         }
 
-        if (startTickMaybe.HasValue && endTickMaybe.HasValue)
+        if (startTickMaybe.HasValue && endTickMaybe.HasValue && totalNotes > 1)
         {
             uint startTick = startTickMaybe.Value;
             uint endTick = endTickMaybe.Value;
             uint tickDiff = endTick - startTick;
-            double offsetPerNote = tickDiff / (double)(totalNotes - 1);
 
+            // Notes already on one step (give or take a tick of rounding) stay on it
+            double offsetPerNote = largestGap - smallestGap <= 1 ? (double)tickDiff / (totalNotes - 1) : EqualSpacingGap(startTick, tickDiff, totalNotes);
             int index = -1;
             uint lastTickAdded = uint.MaxValue;
             foreach (ChartObject chartObject in editor.selectedObjectsManager.currentSelectedObjects)
@@ -482,7 +670,7 @@ public class GroupSelectPanelController : MonoBehaviour
                         ++index;
                     }
 
-                    uint newTick = startTick + (uint)(offsetPerNote * index);
+                    uint newTick = startTick + (uint)System.Math.Round(offsetPerNote * index);
                     Note newNote = chartObject.CloneAs<Note>();
                     newNote.tick = newTick;
 

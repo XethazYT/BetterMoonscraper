@@ -23,6 +23,16 @@ public static class SessionTests
         public TestSong(string name) { this.name = name; }
 
         public bool isBusy { get { return false; } }
+        public int songNumber { get; set; }
+        public int recoveredCharts = 0;
+
+        public void LoadRecoveredChart(string chartText)
+        {
+            string path = Path.Combine(Path.GetTempPath(), "duet-" + name + "-recovered" + MsceIOHelper.FileExtention);
+            File.WriteAllText(path, chartText);
+            song = ChartReader.ReadChart(path);
+            ++recoveredCharts;
+        }
 
         public bool TryApplyRemoteEdit(IList<SongEditChange> changes, out string failure)
         {
@@ -52,7 +62,12 @@ public static class SessionTests
         public List<string> sharedFiles = new List<string>();
         public Dictionary<string, string> receivedFiles;
         public List<string> GetSongFilePaths() { return sharedFiles; }
-        public void UseSongFiles(Dictionary<string, string> localPaths) { receivedFiles = new Dictionary<string, string>(localPaths); }
+        public void GetSongFileSources(out string chartFolder, out List<string> audioPaths) { chartFolder = null; audioPaths = sharedFiles; }
+        public void UseSongFiles(Dictionary<string, string> localPaths) { receivedFiles = new Dictionary<string, string>(localPaths); ++filesUsed; }
+        public int filesUsed = 0;
+        public Dictionary<Song.AudioInstrument, string> audioFileNames = new Dictionary<Song.AudioInstrument, string>();
+        public Dictionary<Song.AudioInstrument, string> GetAudioFileNames() { return audioFileNames; }
+        public void SetAudioFileNames(Dictionary<Song.AudioInstrument, string> fileNames) { audioFileNames = new Dictionary<Song.AudioInstrument, string>(fileNames); }
 
         public Dictionary<string, string> ReadSongInfo() { return DuetSongInfo.Read(song); }
         public void ApplySongInfo(Dictionary<string, string> info) { DuetSongInfo.Apply(song, info); }
@@ -78,6 +93,7 @@ public static class SessionTests
 
         hostSong.Edit(Add(new Note(0, 0)), Add(new Note(192, 1, 96)), Add(new BPM(768, 140000)));
 
+        DuetSession.buildId = "v1.0 aaaaaaa";
         DuetSession host = DuetSession.Host(hostSong, "Robert", 0, "pw");  // Port 0 picks any free port
         DuetSession alice = DuetSession.Join(aliceSong, "Alex", "127.0.0.1", host.port, "pw");
         List<DuetSession> all = new List<DuetSession> { host, alice };
@@ -102,6 +118,13 @@ public static class SessionTests
         Expect("a second joiner gets the current chart", Same(hostSong, bobSong));
         Expect("a repeated name gets a number", host.users.Exists(u => u.name == "Alex 2"));
 
+        alice.Rename("Lex");
+        Pump(all, () => host.users.Exists(u => u.name == "Lex") && bob.users.Exists(u => u.name == "Lex"));
+        Expect("a joiner's new name reaches everyone", host.users.Exists(u => u.name == "Lex") && bob.users.Exists(u => u.name == "Lex") && !host.users.Exists(u => u.name == "Alex"));
+        host.Rename("Lex");
+        Pump(all, () => alice.users.Exists(u => u.id == 0 && u.name == "Lex 2"));
+        Expect("a rename to a taken name gets a number", alice.users.Exists(u => u.id == 0 && u.name == "Lex 2") && bob.users.Exists(u => u.id == 0 && u.name == "Lex 2"));
+
         bob.OnLocalEdit(bobSong.Edit(Add(new Starpower(0, 384))));
         Pump(all, () => Same(hostSong, aliceSong) && Same(hostSong, bobSong));
         Expect("a joiner's edit reaches the other joiner", Same(aliceSong, bobSong) && Same(hostSong, bobSong));
@@ -118,6 +141,34 @@ public static class SessionTests
         alice.OnLocalEdit(aliceSong.Edit(Delete(new Note(0, 0))));
         Pump(all, () => Same(hostSong, aliceSong) && Same(hostSong, bobSong));
         Expect("edits keep working after a refresh", Same(hostSong, aliceSong) && Same(hostSong, bobSong) && NoteLength(hostSong, 0, 0) < 0);
+
+        // The host adds the song audio with everyone already in: they get it without leaving and rejoining
+        string audioFolder = Path.Combine(Path.GetTempPath(), "duet-added-audio");
+        Directory.CreateDirectory(audioFolder);
+        string audioPath = Path.Combine(audioFolder, "song.ogg");
+        File.WriteAllBytes(audioPath, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+        hostSong.sharedFiles.Add(audioPath);
+        hostSong.audioFileNames[Song.AudioInstrument.Song] = "song.ogg";
+        Pump(all, () => aliceSong.receivedFiles != null && aliceSong.receivedFiles.ContainsKey("song.ogg") && bobSong.receivedFiles != null && bobSong.receivedFiles.ContainsKey("song.ogg"));
+        Expect("audio added mid-session reaches everyone", aliceSong.receivedFiles != null && aliceSong.receivedFiles.ContainsKey("song.ogg") && bobSong.receivedFiles != null && bobSong.receivedFiles.ContainsKey("song.ogg"));
+        Expect("joiners learn which stem the new audio is", aliceSong.audioFileNames.ContainsKey(Song.AudioInstrument.Song) && aliceSong.audioFileNames[Song.AudioInstrument.Song] == "song.ogg");
+
+        Expect("same builds: nobody is flagged", host.UsersOnOtherBuilds().Count == 0 && alice.UsersOnOtherBuilds().Count == 0 && bob.UsersOnOtherBuilds().Count == 0);
+
+        // Someone on another download with the same Collab protocol joins, and everyone can see it
+        DuetSession.buildId = "v1.0 bbbbbbb";
+        DuetSession carol = DuetSession.Join(new TestSong("carol"), "Carol", "127.0.0.1", host.port, "pw");
+        DuetSession.buildId = "v1.0 aaaaaaa";
+        all.Add(carol);
+        Pump(all, () => carol.state == DuetSession.State.Connected && alice.users.Count == 4 && bob.users.Count == 4);
+        Expect("different build: the host flags the newcomer", host.UsersOnOtherBuilds().Count == 1 && host.UsersOnOtherBuilds()[0].name == "Carol");
+        Expect("different build: the host's log warns", host.log.Exists(l => l.Contains("Carol") && l.Contains("different") && l.Contains("v1.0 bbbbbbb")));
+        Expect("different build: other joiners flag the newcomer", alice.UsersOnOtherBuilds().Count == 1 && bob.UsersOnOtherBuilds().Count == 1 && bob.UsersOnOtherBuilds()[0].build == "v1.0 bbbbbbb");
+        Expect("different build: the newcomer flags everyone else", carol.UsersOnOtherBuilds().Count == 3);
+        Expect("different build: the newcomer's log warns about the host", carol.log.Exists(l => l.Contains("host") && l.Contains("v1.0 aaaaaaa")));
+        carol.Leave();
+        all.Remove(carol);
+        Pump(all, () => host.users.Count == 3 && alice.users.Count == 3);
 
         // Someone running a different version is turned away with a reason
         DuetConnection stranger = DuetConnection.Connect("127.0.0.1", host.port, 2000);

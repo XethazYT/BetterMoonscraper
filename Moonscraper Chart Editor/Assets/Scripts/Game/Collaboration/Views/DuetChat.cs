@@ -1,4 +1,4 @@
-// See LICENSE in project root for license information.
+﻿// See LICENSE in project root for license information.
 
 using System.Collections.Generic;
 using System.Text;
@@ -6,7 +6,7 @@ using UnityEngine;
 
 /// <summary>
 /// A chat window during a Duet session, which can be dragged anywhere and scrolled back through. Press the chat key
-/// (Enter unless rebound in Controls) to write, Enter to send, Escape to stop writing. Also shows who's typing.
+/// (Enter unless rebound in Controls) to write, Enter to send and keep writing, and click elsewhere or press Escape to stop. Also shows who's typing.
 /// </summary>
 public class DuetChat : MonoBehaviour
 {
@@ -22,9 +22,8 @@ public class DuetChat : MonoBehaviour
 
     ChartEditor m_editor;
     readonly DuetWindow m_window = new DuetWindow(WindowId, "Duet.Chat", new Rect(0, 0, Width, Height), new Vector2(220, 150), true, false);
-    bool m_windowPlaced = false;
-    bool m_hidden = false;     // Put away with the hide chat key (F11 unless rebound in Controls)
-    Vector2 m_savedPosition;
+    bool m_hidden = false;     // Put away with the hide chat key (F6 unless rebound in Controls)
+    bool m_shownInPreview;     // Brought out in Preview Mode, which starts with the chat put away
     Vector2 m_scroll;
     int m_seenChatCount = -1;
     string m_text = string.Empty;
@@ -51,7 +50,7 @@ public class DuetChat : MonoBehaviour
     {
         get
         {
-            return isInSession && !m_hidden && !DuetPanel.isHudHidden;
+            return isInSession && !m_hidden && !DuetPanel.IsHiddenUnlessShownInPreview(m_shownInPreview);
         }
     }
 
@@ -79,8 +78,26 @@ public class DuetChat : MonoBehaviour
 
     void Update()
     {
+        if (!PreviewMode.isActive)
+            m_shownInPreview = false;
+
         bool canUseKeys = isInSession && !m_writing && m_editor.currentState == ChartEditor.State.Editor && !Services.IsTyping;
-        if (canUseKeys && MSChartEditorInput.GetInputDown(MSChartEditorInputActions.DuetHideChat))
+
+        // Preview Mode puts the chat away; its hide key or chat key brings it back over the preview
+        if (PreviewMode.isActive && !m_shownInPreview && isInSession && !m_writing && !Services.IsTyping
+            && (MSChartEditorInput.GetInputDown(MSChartEditorInputActions.DuetHideChat)
+                || (canUseKeys && MSChartEditorInput.GetInputDown(MSChartEditorInputActions.DuetChat))))
+        {
+            m_shownInPreview = true;
+            if (m_hidden)
+                SetHidden(false);
+            return;     // Shown this frame; the chat key starts writing on the next press
+        }
+
+        // Hiding works while previewing with Space too, like the Collab and Pattern Blueprints windows
+        bool canHide = isInSession && !m_writing && !Services.IsTyping
+            && (m_editor.currentState == ChartEditor.State.Editor || m_editor.currentState == ChartEditor.State.Playing);
+        if (canHide && MSChartEditorInput.GetInputDown(MSChartEditorInputActions.DuetHideChat))
             SetHidden(!m_hidden);
 
         // The chat key brings a hidden chat back, ready to write
@@ -125,13 +142,9 @@ public class DuetChat : MonoBehaviour
         float scale = DuetPanel.GuiScale;
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
 
-        if (!m_windowPlaced)
-        {
-            m_window.rect.x = PlayerPrefs.GetFloat(PrefX, 20);
-            m_window.rect.y = PlayerPrefs.GetFloat(PrefY, Screen.height / scale - m_window.rect.height - 60);
-            m_savedPosition = m_window.rect.position;
-            m_windowPlaced = true;
-        }
+        // Older builds kept the chat's position under its own keys, so start from those
+        if (!m_window.isPlaced)
+            m_window.PlaceOnce(new Vector2(PlayerPrefs.GetFloat(PrefX, 20), PlayerPrefs.GetFloat(PrefY, Screen.height / scale - m_window.rect.height - 60)));
 
         // Clicking outside the window while writing stops writing
         if (m_writing && UnityEngine.Event.current.type == EventType.MouseDown && !m_window.rect.Contains(UnityEngine.Event.current.mousePosition))
@@ -141,16 +154,13 @@ public class DuetChat : MonoBehaviour
         if (DuetMenuCover.Covers(m_window.rect, scale))
             return;
 
-        m_window.Draw("Chat", DrawWindow, scale);
-
-        // Keep it on screen, and remember where it was put
-        if (m_window.rect.position != m_savedPosition && !Input.GetMouseButton(0))
-        {
-            m_savedPosition = m_window.rect.position;
-            PlayerPrefs.SetFloat(PrefX, m_savedPosition.x);
-            PlayerPrefs.SetFloat(PrefY, m_savedPosition.y);
-        }
+        m_window.Draw("Chat", DrawWindow, scale);  // Remembers where it was put
     }
+
+    readonly List<string> m_lineTexts = new List<string>();
+    int m_lineTextsCount = -1;
+    float m_lineTextsAt;
+    const float LineTextsRefreshSeconds = 1;
 
     void DrawWindow(int id)
     {
@@ -165,10 +175,20 @@ public class DuetChat : MonoBehaviour
         }
 
         m_scroll = GUILayout.BeginScrollView(m_scroll, GUILayout.ExpandHeight(true));
-        if (session.chat.Count == 0)
+        // The lines' text is made again only when a message arrives, or every so often for name colors and styles,
+        // not for every GUI event of every frame. Only changed on Layout, so Layout and Repaint draw the same lines.
+        if (e.type == EventType.Layout && (session.chatCount != m_lineTextsCount || Time.unscaledTime - m_lineTextsAt > LineTextsRefreshSeconds))
+        {
+            m_lineTextsCount = session.chatCount;
+            m_lineTextsAt = Time.unscaledTime;
+            m_lineTexts.Clear();
+            foreach (DuetChatLine line in session.chat)
+                m_lineTexts.Add(FormatLine(session, line));
+        }
+        if (m_lineTexts.Count == 0)
             GUILayout.Label("No messages yet.", m_typingStyle);
-        foreach (DuetChatLine line in session.chat)
-            GUILayout.Label(FormatLine(session, line), m_lineStyle);
+        foreach (string lineText in m_lineTexts)
+            GUILayout.Label(lineText, m_lineStyle);
         GUILayout.EndScrollView();
 
         string typing = TypingText(session);
@@ -176,11 +196,11 @@ public class DuetChat : MonoBehaviour
 
         if (m_writing && e.type == EventType.KeyDown && GUI.GetNameOfFocusedControl() == InputName && Time.frameCount != m_startedFrame)
         {
+            // Stays in the box for the next message. Clicking off it or Escape goes back to the chart.
             if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
             {
                 session.SendChat(m_text);
                 m_text = string.Empty;
-                StopWriting();
                 e.Use();
             }
             else if (e.keyCode == KeyCode.Escape)
@@ -210,7 +230,7 @@ public class DuetChat : MonoBehaviour
             m_writing = false;  // Focus went somewhere else, such as the Duet window
         }
 
-        GUILayout.Label(m_writing ? "Enter to send, Escape to stop" : "Press Enter (or your chat key) to chat", m_typingStyle);
+        GUILayout.Label(m_writing ? "Enter to send. Click off the chat or press Escape to stop" : "Press Enter (or your chat key) to chat", m_typingStyle);
     }
 
     string TypingText(DuetSession session)
@@ -234,14 +254,8 @@ public class DuetChat : MonoBehaviour
 
     static string FormatLine(DuetSession session, DuetChatLine line)
     {
-        Color color = Color.white;
-        DuetPresence presence;
-        if (line.userId == session.localUserId)
-            color = DuetPresence.GetColor(DuetPanel.localColor);
-        else if (session.presences.TryGetValue(line.userId, out presence))
-            color = DuetPresence.GetColor(presence.color);
-
-        return "<b><color=#" + ColorUtility.ToHtmlStringRGB(color) + ">" + Escape(line.name) + "</color></b>: " + Escape(line.text);
+        // In their color (or gradient) and name style; names are always bold here
+        return "<b>" + DuetPanel.RichName(session, line.userId, line.name) + "</b>: " + Escape(line.text);
     }
 
     // Stops anything typed from being read as formatting
@@ -259,13 +273,12 @@ public class DuetChat : MonoBehaviour
 
     void MakeStyles()
     {
-        m_lineStyle = new GUIStyle(GUI.skin.label);
+        m_lineStyle = new GUIStyle(DuetSkin.skin.label);
         m_lineStyle.richText = true;
         m_lineStyle.wordWrap = true;
 
-        m_typingStyle = new GUIStyle(GUI.skin.label);
-        m_typingStyle.fontStyle = FontStyle.Italic;
-        m_typingStyle.fontSize = Mathf.Max(10, GUI.skin.label.fontSize - 1);
+        m_typingStyle = new GUIStyle(DuetSkin.skin.label);
+        m_typingStyle.fontSize = Mathf.Max(10, DuetSkin.skin.label.fontSize - 2);
         m_typingStyle.normal.textColor = new Color(1, 1, 1, 0.6f);
     }
 }

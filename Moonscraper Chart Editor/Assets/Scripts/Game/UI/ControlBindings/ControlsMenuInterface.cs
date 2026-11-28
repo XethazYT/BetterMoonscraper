@@ -77,7 +77,128 @@ public class ControlsMenuInterface : MonoBehaviour
     private void OnEnable()
     {
         SetActionsToEdit();
+        if (!m_headerBuilt)
+            BuildHeader();
         RefreshActionBindingsMenu();
+    }
+
+    // The category and device are picked from dropdowns rather than stepped through with the < > arrows.
+    // Built from the Settings menu's own dropdown, so they look like the
+    // rest of Moonscraper's menus.
+    bool m_headerBuilt = false;
+    bool m_settingDropdowns = false;
+    Dropdown m_categoryDropdown;
+    Dropdown m_deviceDropdown;
+    readonly List<string> m_deviceNames = new List<string>();
+
+    void BuildHeader()
+    {
+        m_headerBuilt = true;
+
+        Transform parent = actionCategoryText ? actionCategoryText.transform.parent : null;
+        Dropdown dropdownTemplate = null;
+        foreach (SettingsController settings in Resources.FindObjectsOfTypeAll<SettingsController>())
+        {
+            if (settings.gameObject.scene.IsValid())
+            {
+                dropdownTemplate = settings.antiAliasingLevel;
+            }
+        }
+        if (!parent || !dropdownTemplate || !deviceText)
+        {
+            Debug.LogWarning("Controls menu layout has changed, so the category and device dropdowns weren't added");
+            return;
+        }
+
+        float categoryLeft, categoryRight;
+        m_categoryDropdown = MakeDropdown(dropdownTemplate, parent, "Category Dropdown", actionCategoryText.rectTransform,
+            "Cycle Category -", "Cycle Category +", out categoryLeft, out categoryRight);
+        List<string> categories = new List<string>();
+        for (int i = 0; i < EnumX<ActionCategory>.Count; ++i)
+            categories.Add(GetActionCategoryName((ActionCategory)i));
+        m_categoryDropdown.AddOptions(categories);
+        m_categoryDropdown.onValueChanged.AddListener(index =>
+        {
+            if (m_settingDropdowns)
+                return;
+            actionCategoryIndex = index;
+            RefreshActionBindingsMenu();
+        });
+
+        float deviceLeft, deviceRight;
+        m_deviceDropdown = MakeDropdown(dropdownTemplate, parent, "Device Dropdown", deviceText.rectTransform,
+            "Cycle Device -", "Cycle Device +", out deviceLeft, out deviceRight);
+        m_deviceDropdown.onValueChanged.AddListener(index =>
+        {
+            if (m_settingDropdowns)
+                return;
+            deviceIndex = Mathf.Clamp(index, 0, InputManager.Instance.devices.Count - 1);
+            RefreshActionBindingsMenu();
+        });
+
+    }
+
+    // A dropdown over the row's label and its two arrows, which are hidden
+    Dropdown MakeDropdown(Dropdown template, Transform parent, string name, RectTransform label, string minusName, string plusName, out float left, out float right)
+    {
+        RectTransform minus = parent.Find(minusName) as RectTransform;
+        RectTransform plus = parent.Find(plusName) as RectTransform;
+        left = label.anchoredPosition.x - label.sizeDelta.x / 2;
+        right = label.anchoredPosition.x + label.sizeDelta.x / 2;
+        if (minus && plus)
+        {
+            left = minus.anchoredPosition.x - minus.sizeDelta.x / 2;
+            right = plus.anchoredPosition.x + plus.sizeDelta.x / 2;
+            minus.gameObject.SetActive(false);
+            plus.gameObject.SetActive(false);
+        }
+        label.gameObject.SetActive(false);
+
+        Dropdown dropdown = Instantiate(template, parent);
+        dropdown.name = name;
+        dropdown.onValueChanged = new Dropdown.DropdownEvent();     // Drops the anti-aliasing dropdown's own listener
+        dropdown.ClearOptions();
+        dropdown.gameObject.SetActive(true);
+
+        RectTransform rect = (RectTransform)dropdown.transform;
+        rect.anchorMin = rect.anchorMax = label.anchorMin;
+        rect.pivot = new Vector2(0.5f, 0.5f);
+        rect.sizeDelta = new Vector2(right - left, rect.sizeDelta.y);
+        rect.anchoredPosition = new Vector2((left + right) / 2, label.anchoredPosition.y);
+        return dropdown;
+    }
+
+    // Shows the current category and device in the dropdowns, and lists the devices connected now
+    void RefreshDropdowns()
+    {
+        m_settingDropdowns = true;
+        if (m_categoryDropdown)
+        {
+            m_categoryDropdown.value = (int)GetCurrentActionCategory();
+            m_categoryDropdown.RefreshShownValue();
+        }
+
+        if (m_deviceDropdown)
+        {
+            bool changed = m_deviceNames.Count != InputManager.Instance.devices.Count;
+            for (int i = 0; i < InputManager.Instance.devices.Count; ++i)
+            {
+                string deviceName = InputManager.Instance.devices[i].GetDeviceName();
+                if (i < m_deviceNames.Count && m_deviceNames[i] != deviceName)
+                    changed = true;
+            }
+            if (changed)
+            {
+                m_deviceNames.Clear();
+                foreach (IInputDevice device in InputManager.Instance.devices)
+                    m_deviceNames.Add(device.GetDeviceName());
+                m_deviceDropdown.ClearOptions();
+                m_deviceDropdown.AddOptions(m_deviceNames);
+            }
+            m_deviceDropdown.value = deviceIndex;
+            m_deviceDropdown.RefreshShownValue();
+        }
+        m_settingDropdowns = false;
     }
 
     public void SetDefaultControls()
@@ -167,7 +288,12 @@ public class ControlsMenuInterface : MonoBehaviour
 
     string GetCurrentActionCategoryName()
     {
-        switch (GetCurrentActionCategory())
+        return GetActionCategoryName(GetCurrentActionCategory());
+    }
+
+    static string GetActionCategoryName(ActionCategory category)
+    {
+        switch (category)
         {
             case ActionCategory.Editor:
                 return "Editor";
@@ -192,6 +318,7 @@ public class ControlsMenuInterface : MonoBehaviour
     {
         actionCategoryText.text = GetCurrentActionCategoryName();
         deviceText.text = GetCurrentInputDevice().GetDeviceName();
+        RefreshDropdowns();
         actionBindingsMenu.Setup(GetCurrentInputDevice(), actionsToEdit, GetCurrentActionCategoryMask());
     }
 

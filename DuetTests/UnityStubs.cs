@@ -20,8 +20,9 @@ namespace UnityEngine
         public float r, g, b, a;
         public Color(float r, float g, float b, float a = 1f) { this.r = r; this.g = g; this.b = b; this.a = a; }
         public static Color white { get { return new Color(1, 1, 1); } }
+        public static Color Lerp(Color a, Color b, float t) { return new Color(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t); }
     }
-    public enum KeyCode { F9, F10 }
+    public enum KeyCode { None, F9, F10, B, C, G, I, R, LeftControl, RightControl, Mouse0 = 323 }
     public static class ColorUtility
     {
         public static string ToHtmlStringRGB(Color c) { return ((int)System.Math.Round(c.r * 255)).ToString("X2") + ((int)System.Math.Round(c.g * 255)).ToString("X2") + ((int)System.Math.Round(c.b * 255)).ToString("X2"); }
@@ -62,11 +63,12 @@ namespace UnityEngine
         public static bool anyKey;  // Set by tests to simulate holding a key or mouse button
         public static Vector3 mousePosition;
         public static bool GetKeyDown(KeyCode key) { return false; }
-        public static bool GetMouseButton(int button) { return false; }
+        public static bool GetKey(KeyCode key) { return false; }
+        public static bool GetMouseButton(int button) { return anyKey; }   // A held key or button, as tests set it
         public static bool GetMouseButtonDown(int button) { return false; }
     }
 
-    public static class Application { public static string persistentDataPath = System.IO.Path.GetTempPath(); public static string dataPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "duet-app", "Data"); }
+    public static class Application { public static string persistentDataPath = System.IO.Path.GetTempPath(); public static string dataPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "duet-app", "Data"); public static event System.Action quitting { add { } remove { } } }
 
     // Just enough of Unity's immediate-mode GUI for the Duet panel to compile
     public struct Vector2 { public float x, y; public Vector2(float x, float y) { this.x = x; this.y = y; } }
@@ -77,15 +79,19 @@ namespace UnityEngine
         public float x, y, width, height;
         public Rect(float x, float y, float width, float height) { this.x = x; this.y = y; this.width = width; this.height = height; }
         public bool Contains(Vector2 point) { return point.x >= x && point.x < x + width && point.y >= y && point.y < y + height; }
+        public float yMax { get { return y + height; } }
     }
     public static class Screen { public static int width = 1920, height = 1080; }
-    public enum EventType { MouseDown }
-    public class Event { public static Event current = new Event(); public EventType type; public Vector2 mousePosition; }
+    public enum EventType { MouseDown, Repaint, KeyDown }
+    public class Event { public static Event current = new Event(); public EventType type; public Vector2 mousePosition; public KeyCode keyCode; public char character; public bool control, command, alt, shift; public void Use() { } }
     public class GUILayoutOption { }
+    public static class GUILayoutUtility { public static Rect GetLastRect() { return new Rect(); } }
     public static class GUIUtility { public static int keyboardControl; public static string systemCopyBuffer; }
-    public class GUIStyle { }
-    public class GUISkin { public GUIStyle button = new GUIStyle(); }
-    public static class GUI { public delegate void WindowFunction(int id); public static GUISkin skin = new GUISkin(); public static Matrix4x4 matrix; public static Color backgroundColor; public static void DragWindow() { } public static Rect ModalWindow(int id, Rect rect, WindowFunction func, string text) { return rect; } }
+    public class GUIContent { public GUIContent(string text) { } }
+    public class RectOffset { public int vertical; }
+    public class GUIStyle { public RectOffset margin = new RectOffset(); public bool richText; public GUIStyle() { } public GUIStyle(GUIStyle other) { } public float CalcHeight(GUIContent content, float width) { return 20; } }
+    public class GUISkin { public GUIStyle button = new GUIStyle(); public GUIStyle label = new GUIStyle(); }
+    public static class GUI { public delegate void WindowFunction(int id); public static GUISkin skin = new GUISkin(); public static Matrix4x4 matrix; public static Color backgroundColor; public static Color contentColor; public static bool enabled = true; public static void DragWindow() { } public static Rect ModalWindow(int id, Rect rect, WindowFunction func, string text) { return rect; } }
     public static class GUILayout
     {
         public static Rect Window(int id, Rect rect, GUI.WindowFunction func, string text) { return rect; }
@@ -93,6 +99,7 @@ namespace UnityEngine
         public static void BeginArea(Rect rect) { }
         public static void EndArea() { }
         public static void Label(string text, params GUILayoutOption[] options) { }
+        public static void Label(string text, GUIStyle style, params GUILayoutOption[] options) { }
         public static float HorizontalSlider(float value, float left, float right) { return value; }
         public static string TextField(string text, int maxLength) { return text; }
         public static string PasswordField(string text, char mask, int maxLength) { return text; }
@@ -103,6 +110,8 @@ namespace UnityEngine
         public static void BeginHorizontal() { }
         public static void EndHorizontal() { }
         public static GUILayoutOption Width(float width) { return new GUILayoutOption(); }
+        public static GUILayoutOption MinWidth(float width) { return new GUILayoutOption(); }
+        public static GUILayoutOption ExpandWidth(bool expand) { return new GUILayoutOption(); }
     }
     public static class PlayerPrefs
     {
@@ -153,6 +162,7 @@ public class SelectedObjectsManager
 }
 
 public class SongObjectPoolManager { public void SetAllPoolsDirty() { } }
+public static class PreviewMode { public static bool isActive { get { return false; } } }
 public class LoadingTasksManager { public bool isRunningTask; }
 public class DropdownNotification { public void PushNotification(string message, float displayTime = 3, bool cancelable = false) { } }
 public class Services { public LoadingTasksManager loadingTasksManager = new LoadingTasksManager(); public DropdownNotification notificationBar = new DropdownNotification(); }
@@ -183,8 +193,10 @@ public class ChartEditor : UnityEngine.MonoBehaviour
     public bool isLoadingCollaborationSong;
 
     public bool EditCheck() { return true; }
-    public void LoadCollaborationSong(Song song, bool reloadAudio, bool keepView) { currentSong = song; }
+    public void EditCheckThen(System.Action next) { next(); }
+    public void LoadCollaborationSong(Song song, bool reloadAudio, bool keepView, bool keepFile = false) { currentSong = song; }
     public void UnloadCollaborationSong() { currentSong = new Song(); }
+    public System.Collections.IEnumerator _Load(string file, bool recordLastLoaded = true) { yield break; }
     public string currentChartFile = string.Empty;
     public void ReloadAudio() { }
 
@@ -214,6 +226,8 @@ public static class DuetChat
 }
 
 public static class DuetInputBlocker { public static void Block(int id, UnityEngine.Rect guiRect, float scale) { } }
+public static class DuetSkin { public static UnityEngine.GUISkin skin = new UnityEngine.GUISkin(); public static UnityEngine.GUIStyle swatch = new UnityEngine.GUIStyle(); public static UnityEngine.GUIStyle richLabel = new UnityEngine.GUIStyle(); public static void DrawTitle(string text, float windowWidth) { } }
+public static class DuetHostLostNotice { public static void Draw(double waitedSeconds, float scale) { } }
 
 public static class DuetMenuCover
 {
@@ -226,9 +240,38 @@ public class DuetWindow
     public UnityEngine.Rect rect;
     public DuetWindow(int id, string prefKey, UnityEngine.Rect initial, UnityEngine.Vector2 minSize, bool fixedHeight, bool scrollWhenSized) { rect = initial; }
     public void Draw(string title, UnityEngine.GUI.WindowFunction content, float scale) { }
+    public bool isPlaced { get { return true; } }
+    public void PlaceOnce(UnityEngine.Vector2 fallback) { }
 }
 
-public enum MSChartEditorInputActions { DuetToggleWindow, DuetChat, DuetHideChat }
+public static class AutoTempoMap
+{
+    public static bool IsPointerOver() { return false; }
+}
+
+public static class FpsCounter
+{
+    public static bool IsPointerOver() { return false; }
+}
+
+public static class NoteGridFixer
+{
+    public static bool IsPointerOver() { return false; }
+}
+
+public static class MetricModulation
+{
+    public static bool IsPointerOver() { return false; }
+    public static bool isTyping { get { return false; } }
+}
+
+public static class PatternBlueprints
+{
+    public static bool isTyping { get { return false; } }
+    public static bool IsPointerOver() { return false; }
+}
+
+public enum MSChartEditorInputActions { DuetToggleWindow, DuetChat, DuetHideChat, PatternBlueprints, PatternBlueprintPaste }
 public static class MSChartEditorInput
 {
     public static bool GetInputDown(MSChartEditorInputActions action, bool allowedDuringRebind = false) { return false; }

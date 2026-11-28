@@ -57,6 +57,8 @@ public class BaseGameplayRulestate {
 
                         if (controller != null)
                         {
+                            if (chordNote.IsOpenNote() && chordNote.length > 0)
+                                UnityEngine.Debug.Log("Open sustain at " + chordNote.tick + " cut off: the note was missed");
                             controller.sustainBroken = true;
 
                             if (noteStreak > 0)
@@ -92,6 +94,7 @@ public class BaseGameplayRulestate {
         {
             note.controller.hit = true;
             note.controller.PlayIndicatorAnim();
+            NoteFlames.Hit(note);
         }
     }
 

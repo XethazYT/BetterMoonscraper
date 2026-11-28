@@ -92,6 +92,19 @@ public class SongObjectPoolManager : SystemManagerState.MonoBehaviourSystem
         editor.events.playbackStoppedEvent.Register(OnPlaybackStopped);
     }
 
+    /// <summary>
+    /// Shows or hides everything on the highway that isn't a note: BPMs, time signatures, sections, events and the star
+    /// power bars. Used by Preview Mode. Their objects stay assigned while hidden, so they come back where they were.
+    /// </summary>
+    public void SetMarkersVisible(bool visible)
+    {
+        foreach (GameObject parent in new[] { starpowerParent, bpmParent, timesignatureParent, sectionParent, songEventParent, chartEventParent })
+        {
+            if (parent)
+                parent.SetActive(visible);
+        }
+    }
+
     // Update is called once per frame
     void LateUpdate ()
     {
@@ -169,7 +182,7 @@ public class SongObjectPoolManager : SystemManagerState.MonoBehaviourSystem
         {
             if (collectedNotesInRange.Count > 0)
             {
-                NoteFunctions.GetPreviousOfSustains(prevSustainCache, collectedNotesInRange[0], extendedSustainsEnabled);
+                NoteFunctions.GetPreviousOfSustains(prevSustainCache, collectedNotesInRange[0], extendedSustainsEnabled, true);
                 // Find the last known note of each fret type to find any sustains that might overlap into the camera view
                 foreach (Note prevNote in prevSustainCache)
                 {
@@ -200,7 +213,7 @@ public class SongObjectPoolManager : SystemManagerState.MonoBehaviourSystem
                         }
                     }
 
-                    NoteFunctions.GetPreviousOfSustains(prevSustainCache, minNote, extendedSustainsEnabled);
+                    NoteFunctions.GetPreviousOfSustains(prevSustainCache, minNote, extendedSustainsEnabled, true);
                     foreach (Note prevNote in prevSustainCache)
                     {
                         if ((prevNote.tick + prevNote.length) >= editor.minPos)
@@ -427,6 +440,14 @@ public class SongObjectPoolManager : SystemManagerState.MonoBehaviourSystem
             {
                 if (collectedNotesInRange[i].controller)
                     collectedNotesInRange[i].controller.Activate();
+            }
+
+            // And any other note still on screen, such as a long sustain whose note went by long before
+            foreach (SongObjectController controller in notePool.activeControllers)
+            {
+                NoteController noteController = controller as NoteController;
+                if (noteController)
+                    noteController.Activate();
             }
         }
     }

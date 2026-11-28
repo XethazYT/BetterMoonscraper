@@ -18,6 +18,10 @@ public class DuetOverlay : MonoBehaviour
     readonly List<PlaceNote> m_placeNotes = new List<PlaceNote>();
     DuetPresence m_localPresence;
     DuetGhostNotes m_ghostNotes;
+    DuetHighlights m_highlights;
+    CursorSelect m_cursorSelect;
+    float m_nextSelectionCheck = 0;
+    const float SelectionCheckSeconds = 0.2f;
 
     Texture2D m_arrow;
     Texture2D m_marker;
@@ -34,6 +38,19 @@ public class DuetOverlay : MonoBehaviour
             if (placeNote.gameObject.scene.IsValid())
                 m_placeNotes.Add(placeNote);
         }
+
+        // The cursor tool draws the select box. (Moonscraper's separate Group Select tool isn't used any more.)
+        foreach (CursorSelect cursorSelect in Resources.FindObjectsOfTypeAll<CursorSelect>())
+        {
+            if (cursorSelect.gameObject.scene.IsValid())
+            {
+                m_cursorSelect = cursorSelect;
+                break;
+            }
+        }
+        m_highlights = m_cursorSelect != null
+            ? new DuetHighlights(m_editor.assets.selectedHighlight, m_cursorSelect.dragAreaRenderer, m_cursorSelect.dragAreaColor)
+            : new DuetHighlights(m_editor.assets.selectedHighlight, null, Color.clear);
 
         m_arrow = MakeArrowTexture(24, 34);
         m_marker = MakeMarkerTexture(32);
@@ -59,6 +76,8 @@ public class DuetOverlay : MonoBehaviour
         DuetEditorSong.onRemoteSongInfoApplied -= OnRemoteSongInfoApplied;
         if (m_ghostNotes != null)
             m_ghostNotes.Destroy();
+        if (m_highlights != null)
+            m_highlights.Destroy();
     }
 
     void OnRemoteSongInfoApplied()
@@ -75,12 +94,65 @@ public class DuetOverlay : MonoBehaviour
             m_localPresence = null;
             if (m_ghostNotes != null)
                 m_ghostNotes.HideAll();
+            m_highlights.HideAll();
             return;
         }
 
         m_localPresence = ReadLocalPresence();
         session.SetLocalPresence(m_localPresence);
+        if (Time.unscaledTime >= m_nextSelectionCheck)
+        {
+            m_nextSelectionCheck = Time.unscaledTime + SelectionCheckSeconds;
+            session.SetLocalSelection(ReadLocalSelection());
+        }
+
+        if (PreviewMode.isActive)
+        {
+            // Preview Mode shows only the chart: others' cursors and selections are hidden, but still sent and kept
+            if (m_ghostNotes != null)
+                m_ghostNotes.HideAll();
+            m_highlights.HideAll();
+            return;
+        }
+
         ShowGhostNotes(session);
+        ShowHighlights(session);
+    }
+
+    void ShowHighlights(DuetSession session)
+    {
+        m_highlights.Begin();
+        if (m_editor.currentState == ChartEditor.State.Editor && m_editor.currentSong != null && m_editor.currentChart != null)
+        {
+            foreach (KeyValuePair<int, DuetSelection> pair in session.selections)
+            {
+                bool sameChart = pair.Value.instrument == m_localPresence.instrument && pair.Value.difficulty == m_localPresence.difficulty;
+                m_highlights.ShowSelection(pair.Value, sameChart);
+            }
+
+            foreach (KeyValuePair<int, DuetPresence> pair in session.presences)
+            {
+                if (m_localPresence.IsOnSameChart(pair.Value))
+                    m_highlights.ShowDrag(pair.Value);
+                m_highlights.ShowRamp(pair.Key, pair.Value);    // Tempo is the same on every chart
+            }
+        }
+        m_highlights.End();
+    }
+
+    DuetSelection ReadLocalSelection()
+    {
+        DuetSelection selection = new DuetSelection();
+        selection.instrument = m_localPresence.instrument;
+        selection.difficulty = m_localPresence.difficulty;
+        foreach (SongObject songObject in m_editor.selectedObjectsManager.currentSelectedObjects)
+        {
+            if (selection.items.Count >= DuetSelection.MaxItems)
+                break;
+            if (songObject != null)
+                selection.items.Add(DuetSelection.ItemFor(songObject));
+        }
+        return selection;
     }
 
     void ShowGhostNotes(DuetSession session)
@@ -107,10 +179,19 @@ public class DuetOverlay : MonoBehaviour
     {
         DuetPresence presence = new DuetPresence();
         presence.color = DuetPanel.localColor;
+        presence.gradient = DuetPanel.localGradient;
+        presence.style = DuetPanel.localNameStyle;
         presence.viewTick = m_editor.currentTickPos;
         presence.instrument = MenuBar.currentInstrument.ToString();
         presence.difficulty = MenuBar.currentDifficulty.ToString();
         presence.isTyping = DuetChat.isTyping;
+
+        if (m_cursorSelect != null && m_editor.currentState == ChartEditor.State.Editor)
+        {
+            presence.hasDrag = m_cursorSelect.TryGetDragArea(out presence.dragX1, out presence.dragTick1, out presence.dragX2, out presence.dragTick2, out presence.dragRemoving);
+        }
+        if (m_editor.currentState == ChartEditor.State.Editor)
+            presence.hasRamp = BpmRamp.TryGetDrag(out presence.rampFromTick, out presence.rampEndTick, out presence.rampReady);
 
         Vector2? mouse = m_editor.services.mouseMonitorSystem.world2DPosition;
         if (mouse != null && m_editor.currentState == ChartEditor.State.Editor)
@@ -145,18 +226,18 @@ public class DuetOverlay : MonoBehaviour
 
         if (m_tagStyle == null)
             m_tagStyle = MakeTagStyle();
-        m_tagStyle.fontSize = Mathf.RoundToInt(13 * Mathf.Max(1f, Screen.height / 1080f));
+        m_tagStyle.fontSize = Mathf.RoundToInt(13 * DuetPanel.GuiScale);
 
         Camera camera = Camera.main;
         foreach (KeyValuePair<int, DuetPresence> pair in session.presences)
         {
             DuetPresence presence = pair.Value;
             DuetUser user = session.users.Find(u => u.id == pair.Key);
-            string name = user != null ? user.name : "Someone";
+            string name = DuetPresence.ToRichText(presence.color, presence.gradient, presence.style, user != null ? user.name : "Someone");
             bool sameChart = m_localPresence == null || m_localPresence.IsOnSameChart(presence);
 
             if (presence.hasPointer)
-                DrawPointer(camera, presence, sameChart ? name : name + " (" + presence.difficulty + " " + presence.instrument + ")");
+                DrawPointer(camera, presence, sameChart ? name : name + DuetPresence.ToRichText(presence.color, " (" + presence.difficulty + " " + presence.instrument + ")"));
         }
 
         DrawSongBarMarkers(session);
@@ -178,7 +259,7 @@ public class DuetOverlay : MonoBehaviour
         if (!HighwayToGui(camera, presence.pointerX, presence.pointerTick, out tip))
             return;
 
-        float scale = Mathf.Max(1f, Screen.height / 1080f);
+        float scale = DuetPanel.GuiScale;
         Color color = DuetPresence.GetColor(presence.color);
 
         GUIContent content = new GUIContent(label);
@@ -210,7 +291,7 @@ public class DuetOverlay : MonoBehaviour
         Vector3 bottomRight = RectTransformUtility.WorldToScreenPoint(uiCamera, corners[3]);
         Vector3 topRight = RectTransformUtility.WorldToScreenPoint(uiCamera, corners[2]);
 
-        float scale = Mathf.Max(1f, Screen.height / 1080f);
+        float scale = DuetPanel.GuiScale;
         float size = MarkerSize * scale;
         Vector2 mouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
         string hovered = null;
@@ -222,7 +303,7 @@ public class DuetOverlay : MonoBehaviour
         foreach (KeyValuePair<int, DuetPresence> pair in session.presences)
         {
             DuetUser user = session.users.Find(u => u.id == pair.Key);
-            everyone.Add(new KeyValuePair<string, DuetPresence>(user != null ? user.name : "Someone", pair.Value));
+            everyone.Add(new KeyValuePair<string, DuetPresence>(DuetPresence.ToRichText(pair.Value.color, pair.Value.gradient, pair.Value.style, user != null ? user.name : "Someone"), pair.Value));
         }
 
         Song song = m_editor.currentSong;
@@ -263,6 +344,11 @@ public class DuetOverlay : MonoBehaviour
         background.Apply();
 
         GUIStyle style = new GUIStyle(GUI.skin.label);
+        style.richText = true;      // Names come in their gradient, bold or italic
+        Font font = DuetSkin.font;     // Moonscraper's own
+        if (font != null)
+            style.font = font;
+        style.fontSize = DuetSkin.FontSize;
         style.normal.background = background;
         style.fontStyle = FontStyle.Bold;
         style.padding = new RectOffset(5, 5, 2, 2);
