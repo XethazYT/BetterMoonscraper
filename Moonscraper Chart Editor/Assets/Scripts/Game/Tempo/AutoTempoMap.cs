@@ -112,8 +112,8 @@ public class AutoTempoMap : MonoBehaviour
             if (!dropdown)
                 continue;
 
-            AddOption(menu, dropdown, "Auto Tempo Map", Open);
-            AddOption(menu, dropdown, "Fix Broken Notes", NoteGridFixer.OpenWindow);     // Just under it
+            AddOption(menu, dropdown, "Auto Tempo Map (Experimental)", Open);
+            AddOption(menu, dropdown, "Fix Broken Notes (Experimental)", NoteGridFixer.OpenWindow);     // Just under it
             AddOption(menu, dropdown, "Metric Modulation", MetricModulation.OpenWindow);
 
             // The menu keeps "nothing picked" as value = the old option count, which is now this option's index, and
@@ -280,7 +280,7 @@ public class AutoTempoMap : MonoBehaviour
         if (!m_window.isPlaced)
             m_window.PlaceOnce(new Vector2((Screen.width / scale - m_window.rect.width) / 2, 80));
         if (!DuetMenuCover.Covers(m_window.rect, scale))
-            m_window.Draw("Auto Tempo Map", DrawWindow, scale);
+            m_window.Draw("Auto Tempo Map (Experimental)", DrawWindow, scale);
     }
 
     void DrawWindow(int id)

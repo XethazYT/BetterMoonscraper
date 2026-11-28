@@ -177,7 +177,7 @@ public class NoteGridFixer : MonoBehaviour
         if (!m_window.isPlaced)
             m_window.PlaceOnce(new Vector2((Screen.width / scale - m_window.rect.width) / 2, 80));
         if (!DuetMenuCover.Covers(m_window.rect, scale))
-            m_window.Draw("Fix Broken Notes", DrawWindow, scale);
+            m_window.Draw("Fix Broken Notes (Experimental)", DrawWindow, scale);
     }
 
     void DrawWindow(int id)

@@ -48,7 +48,7 @@ public class FaqContent : MonoBehaviour
           "Use the Speed slider in the left panel. Below 1x the notes spread out so dense parts are easier to place; " +
           "tick Non-Spaced Notes for Slowdown to keep normal spacing. Pitched Speedups changes the pitch with the speed." },
         { "Can I find the BPM automatically?",
-          "Tools > Auto Tempo Map listens to the audio and places BPM markers. Always check the result against the song." },
+          "Tools > Auto Tempo Map (Experimental) listens to the audio and places BPM markers. It is still experimental, so always check the result against the song." },
         { "How do I use my Clone Hero colors, highway and background?",
           "Settings > Customize. Pick your Clone Hero folder, then choose a color profile, highway and background. " +
           "The clap sound, theme (Light or Dark) and menu color are there too." },
