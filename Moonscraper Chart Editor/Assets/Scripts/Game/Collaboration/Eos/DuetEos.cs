@@ -1,8 +1,9 @@
 // See LICENSE in project root for license information.
 
 // Online rooms for Duet Mode over Epic Online Services. The host makes a lobby whose ID is a short room code and
-// joiners find it by that code. Messages then go between the PCs over EOS P2P, always through Epic's relay
-// servers (ForceRelays), so nobody in a room ever learns anyone else's IP address, not even the host. Everyone signs in anonymously with a device ID.
+// joiners find it by that code. Messages then go between the PCs over EOS P2P. In Private mode (the default,
+// DuetRooms.PrefHideIp) they always go through Epic's relay servers, so nobody learns this PC's IP address. In Faster
+// mode they go straight between the PCs and fall back to the relay when a direct connection isn't possible. Everyone signs in anonymously with a device ID.
 //
 // Only compiled when DUET_EOS is defined (Assets/csc.rsp), because the EOS SDK isn't part of the repository.
 // Setup is in DuetTests/EOS-SETUP.md.
@@ -98,6 +99,7 @@ public class DuetEos : MonoBehaviour, IDuetRoomProvider
             m_room.Stop();
 
         StartIfNeeded();
+        ApplyRelayControl();
         m_waitingPeers.Clear();
         m_room = new Room(this, code == null ? null : DuetRooms.NormalizeCode(code));
         return m_room;
@@ -106,7 +108,35 @@ public class DuetEos : MonoBehaviour, IDuetRoomProvider
     public IDuetConnector JoinRoom(string roomCode)
     {
         StartIfNeeded();
+        ApplyRelayControl();
         return new Join(this, DuetRooms.NormalizeCode(roomCode));
+    }
+
+    // Private: relay only, since a direct connection hands each PC the other's IP address. Faster: direct, with the
+    // relay as a fallback. Only affects connections made after it's set. If either PC asks for relay only, that
+    // connection goes through the relay.
+    RelayControl m_appliedRelay = (RelayControl)(-1);
+
+    void ApplyRelayControl()
+    {
+        if (m_platform == null)
+            return;
+
+        RelayControl wanted = DuetRooms.hideIp ? RelayControl.ForceRelays : RelayControl.AllowRelays;
+        if (wanted == m_appliedRelay)
+            return;
+
+        SetRelayControlOptions relayOptions = new SetRelayControlOptions { RelayControl = wanted };
+        Result result = m_platform.GetP2PInterface().SetRelayControl(ref relayOptions);
+        if (result == Result.Success)
+        {
+            m_appliedRelay = wanted;
+            Debug.Log("Duet EOS: connection mode " + (DuetRooms.hideIp ? "Private (relay only)" : "Faster (direct, relay fallback)"));
+        }
+        else
+        {
+            Debug.LogWarning("Duet EOS: couldn't set the connection mode: " + result);
+        }
     }
 
     #region Start and stop
@@ -236,11 +266,7 @@ public class DuetEos : MonoBehaviour, IDuetRoomProvider
         };
         p2p.SetPacketQueueSize(ref queueOptions);
 
-        // Relay only: a direct connection would hand each PC the other's IP address
-        SetRelayControlOptions relayOptions = new SetRelayControlOptions { RelayControl = RelayControl.ForceRelays };
-        Result relayResult = p2p.SetRelayControl(ref relayOptions);
-        if (relayResult != Result.Success)
-            Debug.LogWarning("Duet EOS: couldn't force relay connections: " + relayResult);
+        ApplyRelayControl();
 
         AddNotifyPeerConnectionRequestOptions requestOptions = new AddNotifyPeerConnectionRequestOptions { LocalUserId = m_localUser, SocketId = m_socket };
         m_requestNotification = p2p.AddNotifyPeerConnectionRequest(ref requestOptions, null, OnConnectionRequest);

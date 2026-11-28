@@ -239,6 +239,7 @@ public class DuetPanel : MonoBehaviour
         m_portText = PlayerPrefs.GetInt(PrefPort, DuetSession.DefaultPort).ToString();
         m_address = PlayerPrefs.GetString(PrefAddress, string.Empty);
         m_useRooms = PlayerPrefs.GetInt(PrefUseRooms, 1) != 0;
+        DuetRooms.hideIp = PlayerPrefs.GetInt(DuetRooms.PrefHideIp, 1) != 0;
         m_showGhosts = PlayerPrefs.GetInt(PrefShowGhosts, 1) != 0;
 
         // A random color the first time, so two people who never pick one still look different
@@ -830,7 +831,7 @@ public class DuetPanel : MonoBehaviour
 
         if (useRooms)
         {
-            GUILayout.Label("Room codes keep everyone's IP address hidden, even from the host.");
+            DrawConnectionMode();
         }
         else
         {
@@ -910,6 +911,7 @@ public class DuetPanel : MonoBehaviour
                 if (GUILayout.Button("Copy room code"))
                     GUIUtility.systemCopyBuffer = code;
                 GUILayout.Label("Your buddy picks Room code in their Collab window, types this in and joins. Works from any network.");
+                GUILayout.Label(DuetRooms.hideIp ? "Connection: Private (your IP stays hidden)" : "Connection: Faster (your IP can be seen)");
             }
         }
         else if (isHost)
@@ -1380,6 +1382,34 @@ public class DuetPanel : MonoBehaviour
             PlayerPrefs.SetString(PrefAddress, m_address);
             m_session = DuetSession.Join(m_song, m_username, m_address, port, m_password);
         }
+    }
+
+    // Room codes only. Each person picks for themselves; if either end of a connection picks Private, it's relayed.
+    void DrawConnectionMode()
+    {
+        GUILayout.Space(8);
+        GUILayout.Label("Connection");
+        GUILayout.BeginHorizontal();
+        bool hide = GUILayout.Toggle(DuetRooms.hideIp, "Private", GUI.skin.button);
+        bool fast = GUILayout.Toggle(!DuetRooms.hideIp, "Faster", GUI.skin.button);
+        GUILayout.EndHorizontal();
+
+        bool chosen = DuetRooms.hideIp;
+        if (hide && !DuetRooms.hideIp)
+            chosen = true;
+        else if (fast && DuetRooms.hideIp)
+            chosen = false;
+
+        if (chosen != DuetRooms.hideIp)
+        {
+            DuetRooms.hideIp = chosen;
+            PlayerPrefs.SetInt(DuetRooms.PrefHideIp, chosen ? 1 : 0);
+        }
+
+        if (DuetRooms.hideIp)
+            GUILayout.Label("Private: everything goes through Epic's servers, so nobody can find your IP address. Edits may arrive a little later.");
+        else
+            GUILayout.Label("Faster: connects straight to the other PCs when it can, with Epic's servers as a backup. Steadier and quicker, but your IP address can be seen with network tools.");
     }
 
     static List<string> LocalAddresses()

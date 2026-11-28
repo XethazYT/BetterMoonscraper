@@ -151,6 +151,11 @@ public static class DuetRooms
 
     public static bool isAvailable { get { return provider != null; } }
 
+    // Private mode for room codes: connections always go through Epic's relay, so nobody sees this PC's IP address.
+    // Off is Faster mode: straight between the PCs when possible. Saved by DuetPanel, read by the provider.
+    public const string PrefHideIp = "Duet.HideIp";
+    public static bool hideIp = true;
+
     public const int MaxMembers = 64;   // The most Epic allows in a lobby, counting the host
 
     // Room codes are typed by hand, so accept lowercase, spaces and dashes
