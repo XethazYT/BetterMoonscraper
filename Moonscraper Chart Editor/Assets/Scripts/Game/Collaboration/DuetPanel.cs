@@ -62,6 +62,37 @@ public class DuetPanel : MonoBehaviour
         return string.Join(" & ", names.ToArray());
     }
 
+    // Mixed builds were behind crashes in Collab sessions, so say so loudly: a drop-down notice the first time each
+    // person on another build is seen (joining, or joined before you), and a red line in the Collab window after that
+    void WarnAboutOtherBuilds()
+    {
+        if (m_buildWarnSession != m_session)
+        {
+            m_buildWarnSession = m_session;
+            m_buildWarned.Clear();
+        }
+        if (!m_session.isActive || m_session.state != DuetSession.State.Connected)
+            return;
+
+        foreach (DuetUser user in m_session.UsersOnOtherBuilds())
+        {
+            if (!m_buildWarned.Add(user.id))
+                continue;
+            string who = user.id == 0 ? "THE HOST (" + user.name + ")" : user.name;
+            m_editor.services.notificationBar.PushNotification("COLLAB: " + who.ToUpperInvariant() + " IS ON A DIFFERENT BUILD. USE THE SAME DOWNLOAD", 6, false);
+        }
+    }
+
+    string BuildWarningText(List<DuetUser> otherBuilds)
+    {
+        List<string> who = new List<string>();
+        foreach (DuetUser user in otherBuilds)
+            who.Add(user.name.Replace("<", string.Empty).Replace(">", string.Empty) + " has " + (user.build.Length > 0 ? user.build : "an older build"));
+
+        return string.Format("<color={0}><b>Different builds!</b> {1}; you have {2}. Everyone should use the same BetterMoonscraper download, or Collab Mode can crash or lose edits.</color>",
+            WarningColor, string.Join(", ", who.ToArray()), m_session.localBuild);
+    }
+
     // Someone's name in their color (or gradient), bold and italic as they picked, as rich text
     public static string RichName(DuetSession session, int userId, string name)
     {
@@ -192,6 +223,9 @@ public class DuetPanel : MonoBehaviour
     bool m_showGhosts = true;
     string m_error = null;
     List<string> m_localAddresses = null;
+    DuetSession m_buildWarnSession;     // The session the people below were warned about in
+    readonly HashSet<int> m_buildWarned = new HashSet<int>();   // People already flagged as being on a different build
+    const string WarningColor = "#FF5050";
 
     void Start()
     {
@@ -436,6 +470,7 @@ public class DuetPanel : MonoBehaviour
         if (m_session != null)
         {
             m_session.Update();
+            WarnAboutOtherBuilds();
 
             if (m_session.role == DuetSession.Role.Host)
                 RememberHosting();
@@ -890,6 +925,13 @@ public class DuetPanel : MonoBehaviour
             GUILayout.EndHorizontal();
         }
 
+        List<DuetUser> otherBuilds = m_session.UsersOnOtherBuilds();
+        if (otherBuilds.Count > 0)
+        {
+            GUILayout.Space(8);
+            GUILayout.Label(BuildWarningText(otherBuilds), DuetSkin.richLabel);
+        }
+
         GUILayout.Space(8);
         string count = m_session.users.Count + "/" + m_session.maxUsers;
         GUILayout.Label("In this session (" + count + "):" + (m_session.isLocked ? "  (locked)" : string.Empty));
@@ -898,7 +940,8 @@ public class DuetPanel : MonoBehaviour
         {
             // In each person's own color (or gradient) and style, as on their cursor
             GUILayout.BeginHorizontal();
-            GUILayout.Label("    " + RichName(m_session, user.id, user.name) + (user.id == 0 ? " (host)" : string.Empty), DuetSkin.richLabel);
+            GUILayout.Label("    " + RichName(m_session, user.id, user.name) + (user.id == 0 ? " (host)" : string.Empty)
+                + (m_session.IsOnOtherBuild(user) ? "  <color=" + WarningColor + ">(different build)</color>" : string.Empty), DuetSkin.richLabel);
             if (isHost && user.id != 0 && GUILayout.Button("Kick", GUILayout.Width(50)))
                 kick = user.id;
             GUILayout.EndHorizontal();

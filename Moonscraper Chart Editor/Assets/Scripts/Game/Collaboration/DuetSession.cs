@@ -60,6 +60,7 @@ public class DuetUser
 {
     public int id;
     public string name;
+    public string build = string.Empty;    // Their BetterMoonscraper version and commit, empty from builds too old to say
 }
 
 public class DuetChatLine
@@ -93,6 +94,10 @@ public class DuetSession
     /// when someone's differs, since mixed builds can crash or disagree about edits.
     /// </summary>
     public static string buildId = string.Empty;
+    public const int MaxBuildLength = 40;
+
+    // This session's own build, taken from buildId when it starts
+    string m_build;
     const double PresenceIntervalSeconds = 0.05;
     const double SongInfoIntervalSeconds = 0.25;
     public const int MaxChatLength = 300;
@@ -244,6 +249,7 @@ public class DuetSession
     {
         m_song = song;
         m_username = CleanName(username);
+        m_build = CleanBuild(buildId);
         this.role = role;
         users = new List<DuetUser>();
         log = new List<string>();
@@ -270,7 +276,7 @@ public class DuetSession
         session.m_listener = listener;
         session.m_songNumber = song.songNumber;
         session.state = State.Connected;
-        session.users.Add(new DuetUser { id = HostUserId, name = session.m_username });
+        session.users.Add(new DuetUser { id = HostUserId, name = session.m_username, build = session.m_build });
         session.Log(logLine);
         return session;
     }
@@ -996,8 +1002,8 @@ public class DuetSession
             }
 
             client.id = m_nextUserId++;
-            DuetUser user = new DuetUser { id = client.id, name = UniqueName(CleanName(DuetJson.GetString(message, "name", "Charter"))) };
-            WarnIfOtherBuild(user.name, DuetJson.GetString(message, "build", string.Empty));
+            DuetUser user = new DuetUser { id = client.id, name = UniqueName(CleanName(DuetJson.GetString(message, "name", "Charter"))), build = CleanBuild(DuetJson.GetString(message, "build", string.Empty)) };
+            WarnIfOtherBuild(user.name, user.build);
             users.Add(user);
             m_joinedClients.Add(client);
             string token = DuetJson.GetString(message, "rejoin", string.Empty);
@@ -1012,7 +1018,7 @@ public class DuetSession
             welcome["rejoin"] = token;
             welcome["users"] = UsersJson();
             welcome["seq"] = (double)lastSeq;
-            welcome["build"] = buildId;
+            welcome["build"] = m_build;
             client.Send(welcome);
             SendSongDetailsAndFiles(client);
 
@@ -1269,7 +1275,7 @@ public class DuetSession
     {
         List<object> list = new List<object>();
         foreach (DuetUser user in users)
-            list.Add(Message("user", "id", (double)user.id, "name", user.name));
+            list.Add(Message("user", "id", (double)user.id, "name", user.name, "build", user.build));
         return list;
     }
 
@@ -1318,7 +1324,7 @@ public class DuetSession
             m_host = link;
             m_connector = null;
             state = State.Joining;
-            Dictionary<string, object> hello = Message("hello", "protocol", (double)ProtocolVersion, "name", m_username, "build", buildId);
+            Dictionary<string, object> hello = Message("hello", "protocol", (double)ProtocolVersion, "name", m_username, "build", m_build);
             if (m_joinCode != null)
                 hello["room"] = m_joinCode;
             if (m_joinPassword != null)
@@ -1656,7 +1662,7 @@ public class DuetSession
         {
             Dictionary<string, object> user = item as Dictionary<string, object>;
             if (user != null)
-                users.Add(new DuetUser { id = (int)DuetJson.GetNumber(user, "id"), name = CleanName(DuetJson.GetString(user, "name", "Charter")) });
+                users.Add(new DuetUser { id = (int)DuetJson.GetNumber(user, "id"), name = CleanName(DuetJson.GetString(user, "name", "Charter")), build = CleanBuild(DuetJson.GetString(user, "build", string.Empty)) });
         }
 
         // The host may have numbered our name to keep it unique
@@ -1735,14 +1741,41 @@ public class DuetSession
             m_connector.Cancel();   // Also while trying to get back to a host that vanished
     }
 
+    // Builds come from other people's computers, so keep them to one short line
+    static string CleanBuild(string build)
+    {
+        string clean = CleanChat(build ?? string.Empty).Replace("<", string.Empty).Replace(">", string.Empty);    // Shown as rich text
+        return clean.Length > MaxBuildLength ? clean.Substring(0, MaxBuildLength).Trim() : clean;
+    }
+
+    /// <summary>This computer's build, as the others in the session see it.</summary>
+    public string localBuild { get { return m_build; } }
+
+    /// <summary>
+    /// True when this person is on a different build from this computer. A build too old to say which it is
+    /// (the Collab protocol still matched, or it couldn't have joined) counts as different too, unless this one
+    /// can't say either.
+    /// </summary>
+    public bool IsOnOtherBuild(DuetUser user)
+    {
+        if (user == null || user.id == localUserId || string.IsNullOrEmpty(m_build))
+            return false;
+        return user.build != m_build;
+    }
+
+    /// <summary>Everyone in the session on a different build from this computer.</summary>
+    public List<DuetUser> UsersOnOtherBuilds()
+    {
+        return users.FindAll(IsOnOtherBuild);
+    }
+
     void WarnIfOtherBuild(string who, string theirBuild)
     {
-        if (string.IsNullOrEmpty(theirBuild) || string.IsNullOrEmpty(buildId) || theirBuild == buildId)
-            return;     // Same download, or one too old to say
-        if (theirBuild.Length > 40)
-            theirBuild = theirBuild.Substring(0, 40);
+        if (string.IsNullOrEmpty(m_build) || theirBuild == m_build)
+            return;     // Same download, or this one can't say which it is
 
-        Log(string.Format("Warning: {0} is on a different BetterMoonscraper build ({1}, you have {2}). Use the same download to avoid crashes.", who, theirBuild, buildId));
+        Log(string.Format("Warning: {0} is on a different BetterMoonscraper build ({1}, you have {2}). Use the same download to avoid crashes.",
+            who, theirBuild.Length > 0 ? theirBuild : "an older one", m_build));
     }
 
     void Log(string line)
