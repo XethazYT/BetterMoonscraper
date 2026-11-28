@@ -281,6 +281,8 @@ jobs:
           Automatic Windows build of ``$branch`` at $short (run #${{ github.run_number }}).
 
           Download **$env:ZIP_NAME**, unzip it, and run ``BetterMoonscraper.exe`` inside the ``$env:APP_FOLDER`` folder. No Unity install needed.
+
+          [Code signing policy](${{ github.server_url }}/${{ github.repository }}#code-signing-policy)
           "@
           gh release delete $tag --yes --cleanup-tag 2>$null
           $global:LASTEXITCODE = 0
@@ -307,6 +309,8 @@ jobs:
           BetterMoonscraper $tag.
 
           Download **$env:ZIP_NAME**, unzip it, and run ``BetterMoonscraper.exe`` inside the ``$env:APP_FOLDER`` folder. Already have it? Help > Updates installs this version for you.
+
+          [Code signing policy](${{ github.server_url }}/${{ github.repository }}#code-signing-policy)
           "@
           gh release create $tag $env:ZIP_NAME --target "${{ github.sha }}" --latest --title "BetterMoonscraper $tag" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
