@@ -36,6 +36,8 @@ public static class FileTests
         Expect("the song's files are found, wherever its audio is", names.Count == 6 && names.Contains("drums.ogg") && names.Contains("song.ini")
             && names.Contains("album.png") && names.Contains("silence.wav") && !names.Contains("notes.chart") && !names.Contains("readme.txt"));
 
+        TestVideoPick(root, random);
+
         SessionTests.TestSong hostSong = new SessionTests.TestSong("files-host");
         hostSong.sharedFiles = found;
 
@@ -141,6 +143,44 @@ public static class FileTests
             }
         }
         return true;
+    }
+
+    // A chart in a folder full of other things (Documents, Downloads, a folder of many songs) only ever gets its own
+    // video, never a random one that happens to be there
+    static void TestVideoPick(string root, Random random)
+    {
+        string shared = Path.Combine(root, "charts yayayay");
+        Directory.CreateDirectory(shared);
+        string chart = Path.Combine(shared, "que si que no.chart");
+        File.WriteAllText(chart, "chart");
+        string audio = Write(shared, "que si que no.ogg", 1024, random);
+        Write(shared, "funny cat.mp4", 2048, random);
+        Write(shared, "another song.webm", 2048, random);
+
+        Expect("an unrelated video in the chart's folder isn't used", DuetFiles.FindSongVideo(chart, new[] { audio }) == null);
+        List<string> shared1 = DuetFiles.FindSongFiles(shared, new[] { audio }, chart).ConvertAll(Path.GetFileName);
+        Expect("an unrelated video isn't sent to joiners", !shared1.Contains("funny cat.mp4") && !shared1.Contains("another song.webm"));
+
+        string named = Write(shared, "que si que no.mp4", 2048, random);
+        Expect("a video named like the chart is used", DuetFiles.FindSongVideo(chart, new[] { audio }) == named);
+        List<string> shared2 = DuetFiles.FindSongFiles(shared, new[] { audio }, chart).ConvertAll(Path.GetFileName);
+        Expect("only that video is sent to joiners", shared2.Contains("que si que no.mp4") && !shared2.Contains("funny cat.mp4"));
+
+        string video = Write(shared, "video.mp4", 2048, random);
+        Expect("video.mp4 wins, as in Clone Hero", DuetFiles.FindSongVideo(chart, new[] { audio }) == video);
+
+        // Audio kept in Downloads next to someone's videos: the chart's folder decides, not the audio's
+        string chartFolder = Path.Combine(root, "My Chart");
+        string downloads = Path.Combine(root, "Downloads");
+        Directory.CreateDirectory(chartFolder);
+        Directory.CreateDirectory(downloads);
+        string chart2 = Path.Combine(chartFolder, "notes.chart");
+        File.WriteAllText(chart2, "chart");
+        string song = Write(downloads, "song.ogg", 1024, random);
+        Write(downloads, "video.mp4", 2048, random);
+        Write(downloads, "holiday.mp4", 2048, random);
+        Expect("videos next to the audio in another folder aren't used", DuetFiles.FindSongVideo(chart2, new[] { song }) == null);
+        Expect("an unsaved song can use video.mp4 next to its audio", DuetFiles.FindSongVideo(null, new[] { song }) == Path.Combine(downloads, "video.mp4"));
     }
 
     static void Expect(string label, bool condition)

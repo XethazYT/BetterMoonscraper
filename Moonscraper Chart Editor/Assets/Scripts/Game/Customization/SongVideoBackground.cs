@@ -15,9 +15,6 @@ public class SongVideoBackground : MonoBehaviour
 {
     const string PrefEnabled = "Customize.SongVideo";
 
-    // In the order Clone Hero looks for them. Unity plays H.264 .mp4 and VP8 .webm; VP9/AV1 .webm won't play.
-    static readonly string[] s_videoNames = { "video.mp4", "video.webm", "video.avi", "video.mpeg", "video.mpg", "video.mov", "video.m4v", "video.wmv", "video.ogv" };
-
     const double ResyncSeconds = 0.1;       // Playing: how far the video may drift before it's caught up with a seek
     const float ResyncIntervalSeconds = 1.0f;   // ...and not more often than this, so a slow seek can't keep restarting
     const float SeekTimeoutSeconds = 1.5f;  // A seek that never reports back stops blocking the next one
@@ -429,10 +426,8 @@ public class SongVideoBackground : MonoBehaviour
         return editor.currentVisibleTime + editor.currentSong.offset + m_startSeconds;
     }
 
-    static readonly string[] s_videoExtensions = { ".mp4", ".webm", ".avi", ".mpeg", ".mpg", ".mov", ".m4v", ".wmv", ".ogv", ".mkv" };
-
-    // The chart's folder, or for a .mid chart, a joiner or a song not saved yet, the folder its audio is in. video.*
-    // first, as Clone Hero names it, else any one video file there.
+    // video.* in the chart's folder, as Clone Hero names it, else a video named like the chart or its audio (see
+    // DuetFiles.FindSongVideo). Never any other video lying around there, which showed clips from unrelated songs.
     public static string FindVideo()
     {
         if (!ChartEditor.InstanceExists || ChartEditor.Instance.currentSong == null)
@@ -442,34 +437,18 @@ public class SongVideoBackground : MonoBehaviour
         if (session != null && session.role == DuetSession.Role.Client)
             return s_collabVideo != null && File.Exists(s_collabVideo) ? s_collabVideo : null;
 
-        foreach (string folder in SongFolders())
+        ChartEditor editor = ChartEditor.Instance;
+        System.Collections.Generic.List<string> audio = new System.Collections.Generic.List<string>();
+        foreach (MoonscraperChartEditor.Song.Song.AudioInstrument instrument in Enum.GetValues(typeof(MoonscraperChartEditor.Song.Song.AudioInstrument)))
         {
-            foreach (string name in s_videoNames)
-            {
-                string path = Path.Combine(folder, name);
-                if (File.Exists(path))
-                    return path;
-            }
+            try { audio.Add(editor.currentSong.GetAudioLocation(instrument)); }
+            catch (Exception) { }
         }
 
-        foreach (string folder in SongFolders())
-        {
-            try
-            {
-                string[] files = Directory.GetFiles(folder);
-                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-                foreach (string file in files)
-                {
-                    if (Array.IndexOf(s_videoExtensions, Path.GetExtension(file).ToLowerInvariant()) >= 0)
-                        return file;
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("Couldn't look for a video in " + folder + ": " + e.Message);
-            }
-        }
-        return null;
+        string video = DuetFiles.FindSongVideo(editor.currentChartFile, audio);
+        if (video != null)
+            Debug.Log("Song video: " + video);
+        return video;
     }
 
     public static System.Collections.Generic.List<string> SongFolders()

@@ -153,7 +153,7 @@ public class DuetEditorSong : IDuetSongHost, ISongEditChangeTarget
         string folder;
         List<string> audio;
         GetSongFileSources(out folder, out audio);
-        return DuetFiles.FindSongFiles(folder, audio);
+        return DuetFiles.FindSongFiles(folder, audio, m_editor.currentChartFile);
     }
 
     public void GetSongFileSources(out string chartFolder, out List<string> audioPaths)
