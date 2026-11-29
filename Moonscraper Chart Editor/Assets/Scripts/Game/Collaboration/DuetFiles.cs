@@ -55,10 +55,14 @@ public static class DuetFiles
     /// image, video and song.ini. Charts themselves aren't included, since the chart is sent separately.
     /// When two files share a name, the first one wins.
     /// </summary>
-    public static List<string> FindSongFiles(string chartFolder, IEnumerable<string> audioPaths)
+    public static List<string> FindSongFiles(string chartFolder, IEnumerable<string> audioPaths, string chartFile = null)
     {
         List<string> found = new List<string>();
         HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        audioPaths = new List<string>(audioPaths);
+
+        // Only the one video the song actually uses, not every video that happens to sit in the folder
+        string video = string.IsNullOrEmpty(chartFolder) ? null : PickSongVideo(new[] { chartFolder }, SongStems(chartFile, audioPaths));
 
         foreach (string path in audioPaths)
         {
@@ -73,6 +77,8 @@ public static class DuetFiles
             foreach (string path in files)
             {
                 string name = Path.GetFileName(path);
+                if (IsVideoName(name) && !string.Equals(path, video, StringComparison.OrdinalIgnoreCase))
+                    continue;
                 if (IsSongFileName(name) && names.Add(name))
                     found.Add(Path.GetFullPath(path));
             }
@@ -92,6 +98,97 @@ public static class DuetFiles
     public static bool IsVideoName(string name)
     {
         return s_videoExtensions.Contains(Path.GetExtension(name));
+    }
+
+    // Song videos in the order Clone Hero looks for them, and every kind of video file the editor will try to play
+    static readonly string[] s_cloneHeroVideoNames = { "video.mp4", "video.webm", "video.avi", "video.mpeg", "video.mpg", "video.mov", "video.m4v", "video.wmv", "video.ogv", "video.mkv" };
+    static readonly string[] s_playableVideoExtensions = { ".mp4", ".webm", ".avi", ".mpeg", ".mpg", ".mov", ".m4v", ".wmv", ".ogv", ".mkv" };
+
+    /// <summary>
+    /// The song's video: video.* (as Clone Hero names it) in the chart's folder, else a video named like the chart or
+    /// one of its audio files (such as "My Song.mp4" next to "My Song.chart"). Never just any video in the folder, since
+    /// a chart kept in Downloads, Documents or a folder of many songs would then show a video from something else.
+    /// The audio's folders are only looked in for a song that hasn't been saved yet.
+    /// </summary>
+    public static string FindSongVideo(string chartFile, IEnumerable<string> audioPaths)
+    {
+        audioPaths = new List<string>(audioPaths ?? new string[0]);
+        List<string> folders = new List<string>();
+        if (!string.IsNullOrEmpty(chartFile))
+            AddFolderOf(folders, chartFile);
+        else
+        {
+            foreach (string audio in audioPaths)
+                AddFolderOf(folders, audio);
+        }
+        return PickSongVideo(folders, SongStems(chartFile, audioPaths));
+    }
+
+    static void AddFolderOf(List<string> folders, string file)
+    {
+        if (string.IsNullOrEmpty(file))
+            return;
+        try
+        {
+            string folder = Path.GetDirectoryName(Path.GetFullPath(file));
+            if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder) && !folders.Exists(f => string.Equals(f, folder, StringComparison.OrdinalIgnoreCase)))
+                folders.Add(folder);
+        }
+        catch (Exception) { }   // Not a path
+    }
+
+    // File names without extension that a video may share with the song: the chart's and each audio file's
+    static HashSet<string> SongStems(string chartFile, IEnumerable<string> audioPaths)
+    {
+        HashSet<string> stems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<string> files = new List<string>(audioPaths ?? new string[0]);
+        files.Add(chartFile);
+        foreach (string file in files)
+        {
+            if (string.IsNullOrEmpty(file))
+                continue;
+            try
+            {
+                string stem = Path.GetFileNameWithoutExtension(file);
+                if (!string.IsNullOrEmpty(stem))
+                    stems.Add(stem);
+            }
+            catch (Exception) { }
+        }
+        return stems;
+    }
+
+    static string PickSongVideo(IEnumerable<string> folders, HashSet<string> stems)
+    {
+        List<string> folderList = new List<string>(folders);
+        foreach (string folder in folderList)
+        {
+            foreach (string name in s_cloneHeroVideoNames)
+            {
+                string path = Path.Combine(folder, name);
+                if (File.Exists(path))
+                    return path;
+            }
+        }
+
+        foreach (string folder in folderList)
+        {
+            string[] files;
+            try { files = Directory.GetFiles(folder); }
+            catch (Exception e)
+            {
+                Debug.LogWarning("Couldn't look for a video in " + folder + ": " + e.Message);
+                continue;
+            }
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            foreach (string file in files)
+            {
+                if (Array.IndexOf(s_playableVideoExtensions, Path.GetExtension(file).ToLowerInvariant()) >= 0
+                    && stems.Contains(Path.GetFileNameWithoutExtension(file)))
+                    return file;
+            }
+        }
+        return null;
     }
 
     public static bool IsSongFileName(string name)
