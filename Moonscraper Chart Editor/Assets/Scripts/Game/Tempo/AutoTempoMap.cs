@@ -343,6 +343,12 @@ public class AutoTempoMap : MonoBehaviour
         GUILayout.EndHorizontal();
 
         GUILayout.Label("First measure: " + Utility.timeConvertion((float)(main.downbeat - song.offset)) + ", where the song comes in.");
+        // Hi-hats or claps on every off-beat can win over the real beat: one press moves the whole map half a beat
+        if (m_detector != null && !m_working && GUILayout.Button("Beat lines between the real beats? Move them half a beat"))
+        {
+            m_detector.ShiftHalfBeat(m_map, m_beatsPerMeasure, song.offset);
+            m_status = "Moved half a beat. Press it again to move back.";
+        }
         if (m_map.followed)
         {
             double slowest = double.MaxValue, fastest = 0;
@@ -397,6 +403,10 @@ public class AutoTempoMap : MonoBehaviour
             GUILayout.Label("This chart already has notes. They stay on their beats, so they'll move in time with the new map.");
         if (main.downbeat < song.offset)
             GUILayout.Label("The song comes in before the chart's start (Offset in Song Properties). Set Offset to 0 first.");
+        double startOffset = AutoTempoDetector.StartOffset(m_map.segments, song.offset, m_beatsPerMeasure);
+        if (!double.IsNaN(startOffset))
+            GUILayout.Label("The song comes in less than half a measure after the chart's start, so Apply sets Offset to "
+                + startOffset.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " and the first note lands on tick 0.");
 
         DrawTapAlong();
 
@@ -687,11 +697,17 @@ public class AutoTempoMap : MonoBehaviour
         TimeSignature ts = song.timeSignatures.Count > 0 ? song.timeSignatures[0] : null;
         uint measureTicks = (uint)Math.Round(song.resolution * m_beatsPerMeasure * (ts != null ? 4.0 / ts.denominator : 1));
 
-        List<AutoTempoDetector.Marker> markers = AutoTempoDetector.ToMarkers(m_map.segments, song.offset, m_beatsPerMeasure);
+        // Music that comes in less than half a measure after the chart's start: the Offset takes the gap, so the
+        // song's tempo starts at tick 0 right on the first note
+        double newOffset = AutoTempoDetector.StartOffset(m_map.segments, song.offset, m_beatsPerMeasure);
+        double chartStart = double.IsNaN(newOffset) ? song.offset : newOffset;
+        List<AutoTempoDetector.Marker> markers = AutoTempoDetector.ToMarkers(m_map.segments, chartStart, m_beatsPerMeasure);
         if (markers.Count == 0)
             return;
 
         List<SongEditCommand> commands = new List<SongEditCommand>();
+        if (!double.IsNaN(newOffset))
+            commands.Add(new SongEditOffset(song, (float)newOffset));
         List<SongObject> oldMarkers = new List<SongObject>();
         BPM first = null;
         foreach (BPM bpm in song.bpms)
@@ -718,7 +734,35 @@ public class AutoTempoMap : MonoBehaviour
             commands.Add(new SongEditAdd(newMarkers));
 
         m_editor.commandStack.Push(new BatchedSongEditCommand(commands));
-        m_status = "Applied " + markers.Count + " BPM marker" + (markers.Count == 1 ? string.Empty : "s") + ". Ctrl+Z undoes it.";
+        m_status = "Applied " + markers.Count + " BPM marker" + (markers.Count == 1 ? string.Empty : "s")
+            + (double.IsNaN(newOffset) ? string.Empty : " and Offset " + newOffset.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture))
+            + ". Ctrl+Z undoes it.";
         m_editor.services.notificationBar.PushNotification("TEMPO MAP APPLIED", 2, true);
+    }
+}
+
+/// <summary>Sets the song's Offset as part of an undoable edit (Auto Tempo Map's tiny lead-in case).</summary>
+public class SongEditOffset : SongEditCommand
+{
+    readonly Song m_song;
+    readonly float m_offset;
+    float m_oldOffset;
+
+    public SongEditOffset(Song song, float offset)
+    {
+        m_song = song;
+        m_offset = offset;
+        m_oldOffset = song.offset;
+    }
+
+    public override void InvokeSongEditCommand()
+    {
+        m_oldOffset = m_song.offset;
+        m_song.offset = m_offset;
+    }
+
+    public override void RevokeSongEditCommand()
+    {
+        m_song.offset = m_oldOffset;
     }
 }
