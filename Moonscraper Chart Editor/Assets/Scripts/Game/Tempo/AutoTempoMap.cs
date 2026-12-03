@@ -343,6 +343,12 @@ public class AutoTempoMap : MonoBehaviour
         GUILayout.EndHorizontal();
 
         GUILayout.Label("First measure: " + Utility.timeConvertion((float)(main.downbeat - song.offset)) + ", where the song comes in.");
+        // Hi-hats or claps on every off-beat can win over the real beat: one press moves the whole map half a beat
+        if (m_detector != null && !m_working && GUILayout.Button("Beat lines between the real beats? Move them half a beat"))
+        {
+            m_detector.ShiftHalfBeat(m_map, m_beatsPerMeasure, song.offset);
+            m_status = "Moved half a beat. Press it again to move back.";
+        }
         if (m_map.followed)
         {
             double slowest = double.MaxValue, fastest = 0;

@@ -1464,6 +1464,38 @@ public class AutoTempoDetector
         SnapStart(map, beatsPerMeasure, chartStart);
     }
 
+    /// <summary>
+    /// For when the beats it found sit halfway between the real ones (hi-hats or claps on every off-beat can be
+    /// sharper than the beat itself): moves the whole map half a beat, then starts it on the first note again.
+    /// </summary>
+    public void ShiftHalfBeat(Map map, int beatsPerMeasure, double chartStart)
+    {
+        if (map.segments.Count == 0)
+            return;
+        // Earlier where that still starts after the chart's start, otherwise later
+        double firstHalf = 30 / map.segments[0].bpm;
+        double direction = map.segments[0].downbeat - firstHalf >= chartStart - 0.01 ? -1 : 1;
+        foreach (Segment segment in map.segments)
+        {
+            double shift = direction * 30 / segment.bpm;
+            segment.downbeat += shift;
+            if (segment.beats != null)
+            {
+                for (int i = 0; i < segment.beats.Length; ++i)
+                    segment.beats[i] += shift;
+            }
+            if (segment.halves != null)
+            {
+                for (int i = 0; i < segment.halves.Length; ++i)
+                    segment.halves[i] += shift;
+            }
+        }
+        if (map.segments[0].downbeat < chartStart)
+            map.segments[0].downbeat = chartStart;
+        StartOnFirstNote(map, beatsPerMeasure, chartStart);
+        SnapStart(map, beatsPerMeasure, chartStart);
+    }
+
     // The song's tempo starts on the first note, on a measure line, even where the measure with the most kick (the
     // downbeat it found) comes later: the lead-in before it is then whole measures sized to land on that note. A song
     // with tempo changes after it moves back whole measures only, so each change still starts on one of its measures.
@@ -1476,12 +1508,24 @@ public class AutoTempoDetector
         double end = map.segments.Count > 1 ? map.segments[1].downbeat : duration;
         if (start.downbeat + period > end)
             return;
-        // Back one beat at a time while the music is already playing there, never before the chart's start
+        // The kick on a typical beat, to tell a quiet first beat (a fade-in) from silence
+        List<float> kicks = new List<float>();
+        for (double t = start.downbeat; t < Math.Min(end, start.downbeat + SectionSeconds); t += period)
+            kicks.Add(PeakNear(m_kicks, t + KickLatencySeconds, 0.03));
+        kicks.Sort();
+        float typicalKick = kicks.Count > 0 ? kicks[kicks.Count / 2] : 0;
+
+        // Back one beat at a time while the music is already playing there (or a kick sounds on the beat, softer
+        // than the loud start finds), never before the chart's start
         int back = 0;
         while (true)
         {
             double earlier = start.downbeat - (back + 1) * period;
-            if (earlier < map.musicStart - period * 0.25 || earlier < chartStart - 0.01)
+            if (earlier < chartStart - 0.01)
+                break;
+            bool playing = earlier >= map.musicStart - period * 0.25
+                || (typicalKick > 0 && PeakNear(m_kicks, earlier + KickLatencySeconds, 0.03) >= typicalKick * 0.5);
+            if (!playing)
                 break;
             ++back;
         }
