@@ -1445,6 +1445,7 @@ public class AutoTempoDetector
     }
 
     const double StartSnapSeconds = 0.05;   // A first downbeat this close to a measure line from the chart's start sits on it
+    const double StartAtZeroSeconds = 0.05; // Music this close after the chart's start counts as starting at tick 0
     const double WholeBpmShare = 0.7;       // A steady tempo rounds to a whole BPM when that lines up at least this well
     const double OneTempoShare = 0.97;      // One whole BPM for the whole song, when its beat lines hit at least this well
 
@@ -1813,7 +1814,7 @@ public class AutoTempoDetector
             return double.NaN;
         double lead = segments[0].downbeat - chartStart;
         double measure = 60 / segments[0].bpm * beatsPerMeasure;
-        if (lead <= 0.01 || lead >= measure / 2)
+        if (lead <= StartAtZeroSeconds || lead >= measure / 2)
             return double.NaN;
         return segments[0].downbeat;
     }
@@ -1840,7 +1841,7 @@ public class AutoTempoDetector
         double lead = segments[0].downbeat - chartStart;
         int measure = 0;
         int firstLine = 0;      // The measure whose line is the first downbeat
-        if (lead > 0.01)
+        if (lead > StartAtZeroSeconds)
         {
             int count = (int)Math.Round(lead / firstMeasure);
             if (count == 0)
