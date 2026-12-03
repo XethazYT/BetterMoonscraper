@@ -24,6 +24,7 @@ public class AutoSaveSystem : SystemManagerState.System
     static readonly string[] s_signsOfEarlierUse =
     {
         "Duet.Username", "Duet.Address", "Duet.UseRooms", "Display.GemSizePercent", "Speed.NonSpacedSlowdown",
+        "Speed.NonSpacedSpeedup",
         "Export.SpeedSuffix", "Customize.CloneHeroFolder", "Customize.ColorProfile.Source", "Customize.Highway.Source",
     };
 

@@ -8,13 +8,15 @@ using UnityEngine;
 public static class SpeedOptions
 {
     const string PrefNonSpacedSlowdown = "Speed.NonSpacedSlowdown";
+    const string PrefNonSpacedSpeedup = "Speed.NonSpacedSpeedup";
     const string PrefExportSuffix = "Export.SpeedSuffix";
 
     static bool? s_nonSpacedSlowdown;
+    static bool? s_nonSpacedSpeedup;
 
     /// <summary>
     /// Slower than 1x keeps the notes at their 1x spacing (they just scroll slower), instead of spreading them out.
-    /// Good for previewing a chart slowed down. Faster than 1x always keeps the 1x spacing.
+    /// Good for previewing a chart slowed down.
     /// </summary>
     public static bool nonSpacedSlowdown
     {
@@ -28,6 +30,26 @@ public static class SpeedOptions
         {
             s_nonSpacedSlowdown = value;
             PlayerPrefs.SetInt(PrefNonSpacedSlowdown, value ? 1 : 0);
+            PlayerPrefs.Save();
+        }
+    }
+
+    /// <summary>
+    /// Faster than 1x keeps the notes scrolling at their 1x speed, so they squeeze closer together, instead of keeping
+    /// the 1x spacing and scrolling faster. Off by default.
+    /// </summary>
+    public static bool nonSpacedSpeedup
+    {
+        get
+        {
+            if (!s_nonSpacedSpeedup.HasValue)
+                s_nonSpacedSpeedup = PlayerPrefs.GetInt(PrefNonSpacedSpeedup, 0) != 0;
+            return s_nonSpacedSpeedup.Value;
+        }
+        set
+        {
+            s_nonSpacedSpeedup = value;
+            PlayerPrefs.SetInt(PrefNonSpacedSpeedup, value ? 1 : 0);
             PlayerPrefs.Save();
         }
     }
