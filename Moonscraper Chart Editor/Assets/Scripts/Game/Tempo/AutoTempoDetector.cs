@@ -51,6 +51,7 @@ public class AutoTempoDetector
 
     float[] m_onsets;               // Whole mix
     float[] m_kicks;                // Low end only
+    float[] m_mixOnsets;            // The whole mix's curve before the drums were mixed into m_onsets (what's saved)
     // Drum hits only: sustained sounds (guitars, vocals, bass notes) taken out first, by comparing each moment's
     // spectrum with the moments around it (a held note stays put, a hit comes and goes).
     // Null for a test pack saved before these existed.
@@ -113,7 +114,7 @@ public class AutoTempoDetector
         writer.Write(frames);
         // A byte each, on a square-root scale: fine steps for the quiet values the checks compare against
         for (int f = 0; f < frames; ++f)
-            writer.Write(ToByte(Math.Sqrt(m_onsets[f]) * 40));
+            writer.Write(ToByte(Math.Sqrt((m_mixOnsets ?? m_onsets)[f]) * 40));
         for (int f = 0; f < frames; ++f)
             writer.Write(ToByte(Math.Sqrt(m_kicks[f]) * 40));
         for (int f = 0; f < frames; ++f)
@@ -167,6 +168,7 @@ public class AutoTempoDetector
             detector.m_percKick = curves[1];
             detector.m_percSnare = curves[2];
             detector.m_percHat = curves[3];
+            detector.UseDrums();
         }
         for (int f = 0; f < frames; f += ChromaBlock)
         {
@@ -283,6 +285,22 @@ public class AutoTempoDetector
         int radius = (int)(0.4 / m_hopSeconds);
         foreach (float[] curve in new float[][] { m_onsets, m_kicks, m_percAll, m_percKick, m_percSnare, m_percHat })
             Whiten(curve, radius);
+        UseDrums();
+    }
+
+    // How the beat's onset curve is mixed: the whole mix, the kick and the snare alike. Hi-hats left out: a loud
+    // off-beat hat is what put beat lines between the real beats. (Tuned on a 200-song sample of the drum pack.)
+    const double DrumMixWeight = 1, KickWeight = 1, SnareWeight = 1;
+
+    // The onset curve the beat is found from, leaning on the drums
+    void UseDrums()
+    {
+        if (m_percAll == null)
+            return;
+        m_mixOnsets = (float[])m_onsets.Clone();
+        double total = DrumMixWeight + KickWeight + SnareWeight;
+        for (int f = 0; f < m_onsets.Length; ++f)
+            m_onsets[f] = (float)((DrumMixWeight * m_onsets[f] + KickWeight * m_percKick[f] + SnareWeight * m_percSnare[f]) / total);
     }
 
     /// <summary>
