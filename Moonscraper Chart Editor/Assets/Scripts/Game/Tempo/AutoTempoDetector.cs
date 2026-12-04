@@ -51,6 +51,13 @@ public class AutoTempoDetector
 
     float[] m_onsets;               // Whole mix
     float[] m_kicks;                // Low end only
+    // Drum hits only: sustained sounds (guitars, vocals, bass notes) taken out first, by comparing each moment's
+    // spectrum with the moments around it (a held note stays put, a hit comes and goes).
+    // Null for a test pack saved before these existed.
+    float[] m_percAll;              // Every drum
+    float[] m_percKick;             // Low end: kick
+    float[] m_percSnare;            // Middle: snare, toms
+    float[] m_percHat;              // Top: hi-hats, cymbals
     double[] m_energySums;          // Running total of each frame's loudness (log), for averages over a stretch
     double[] m_chromaSums;          // Running totals of each frame's share per pitch class (12 a frame)
     double m_hopSeconds;
@@ -89,7 +96,7 @@ public class AutoTempoDetector
 
     AutoTempoDetector() { }
 
-    const int FeatureVersion = 1;
+    const int FeatureVersion = 2;
     const int ChromaBlock = 8;      // Frames averaged together for each saved pitch-class share
 
     /// <summary>
@@ -111,6 +118,11 @@ public class AutoTempoDetector
             writer.Write(ToByte(Math.Sqrt(m_kicks[f]) * 40));
         for (int f = 0; f < frames; ++f)
             writer.Write(ToByte((m_energySums[f + 1] - m_energySums[f]) * 12));
+        foreach (float[] curve in new float[][] { m_percAll, m_percKick, m_percSnare, m_percHat })
+        {
+            for (int f = 0; f < frames; ++f)
+                writer.Write(ToByte(Math.Sqrt(curve[f]) * 40));
+        }
         for (int f = 0; f < frames; f += ChromaBlock)
         {
             int end = Math.Min(frames, f + ChromaBlock);
@@ -124,7 +136,8 @@ public class AutoTempoDetector
 
     public static AutoTempoDetector ReadFeatures(System.IO.BinaryReader reader)
     {
-        if (reader.ReadInt32() != FeatureVersion)
+        int version = reader.ReadInt32();
+        if (version < 1 || version > FeatureVersion)
             throw new Exception("unknown feature version");
         AutoTempoDetector detector = new AutoTempoDetector();
         detector.duration = reader.ReadDouble();
@@ -141,6 +154,20 @@ public class AutoTempoDetector
             detector.m_kicks[f] = (float)Math.Pow(reader.ReadByte() / 40.0, 2);
         for (int f = 0; f < frames; ++f)
             detector.m_energySums[f + 1] = detector.m_energySums[f] + reader.ReadByte() / 12.0;
+        if (version >= 2)
+        {
+            float[][] curves = new float[4][];
+            for (int c = 0; c < 4; ++c)
+            {
+                curves[c] = new float[frames];
+                for (int f = 0; f < frames; ++f)
+                    curves[c][f] = (float)Math.Pow(reader.ReadByte() / 40.0, 2);
+            }
+            detector.m_percAll = curves[0];
+            detector.m_percKick = curves[1];
+            detector.m_percSnare = curves[2];
+            detector.m_percHat = curves[3];
+        }
         for (int f = 0; f < frames; f += ChromaBlock)
         {
             int end = Math.Min(frames, f + ChromaBlock);
@@ -203,6 +230,7 @@ public class AutoTempoDetector
         m_energySums = new double[frames + 1];
         m_chromaSums = new double[(frames + 1) * 12];
         double[] chroma = new double[12];
+        DrumSplitter drums = new DrumSplitter(frames, bins, rate);
 
         for (int f = 0; f < frames; ++f)
         {
@@ -235,7 +263,9 @@ public class AutoTempoDetector
                         kick += rise;
                 }
                 previous[b] = magnitude;
+                drums.Add(b, (float)linear);
             }
+            drums.EndFrame();
             m_onsets[f] = flux;
             m_kicks[f] = kick;
             m_energySums[f + 1] = m_energySums[f] + Math.Log(1 + energy);
@@ -243,9 +273,118 @@ public class AutoTempoDetector
                 m_chromaSums[(f + 1) * 12 + k] = m_chromaSums[f * 12 + k] + (chromaTotal > 0 ? chroma[k] / chromaTotal : 0);
         }
 
+        drums.Finish();
+        m_percAll = drums.all;
+        m_percKick = drums.kick;
+        m_percSnare = drums.snare;
+        m_percHat = drums.hat;
+
         // Only what stands out from the moment around it counts, so loud sections don't outweigh quiet ones
-        Whiten(m_onsets, (int)(0.4 / m_hopSeconds));
-        Whiten(m_kicks, (int)(0.4 / m_hopSeconds));
+        int radius = (int)(0.4 / m_hopSeconds);
+        foreach (float[] curve in new float[][] { m_onsets, m_kicks, m_percAll, m_percKick, m_percSnare, m_percHat })
+            Whiten(curve, radius);
+    }
+
+    /// <summary>
+    /// Takes the sustained sound out of each frame's spectrum and keeps what's left (drum hits), as onset curves for
+    /// the kick, snare and hi-hat ranges. The held sound in each bin is its middle value over the moments around it
+    /// (median filtering, as in harmonic/percussive separation); only what rises above it counts.
+    /// Works a few frames behind, so the moments after each frame are known too.
+    /// </summary>
+    class DrumSplitter
+    {
+        const int Span = 16;        // Frames either side looked at, in time (about 90 ms)
+        const int Step = 4;         // ...every Step-th of them
+        const double KickMaxHz = 160, HatMinHz = 2500;
+
+        public float[] all, kick, snare, hat;
+        readonly float[][] m_ring = new float[Span * 2 + 1][];
+        readonly float[] m_previous;
+        readonly float[] m_time = new float[Span * 2 / Step + 1];
+        readonly int m_bins, m_kickBins, m_hatBin;
+        int m_added;    // Frames added so far
+
+        public DrumSplitter(int frames, int bins, int rate)
+        {
+            all = new float[frames];
+            kick = new float[frames];
+            snare = new float[frames];
+            hat = new float[frames];
+            m_bins = bins;
+            for (int i = 0; i < m_ring.Length; ++i)
+                m_ring[i] = new float[bins];
+            m_previous = new float[bins];
+            int window = bins * 2;
+            m_kickBins = Math.Max(2, (int)(KickMaxHz * window / rate));
+            m_hatBin = Math.Min(bins - 1, (int)(HatMinHz * window / rate));
+        }
+
+        public void Add(int bin, float magnitude)
+        {
+            m_ring[m_added % m_ring.Length][bin] = magnitude;
+        }
+
+        public void EndFrame()
+        {
+            ++m_added;
+            if (m_added > Span)
+                Split(m_added - 1 - Span);
+        }
+
+        public void Finish()
+        {
+            for (int f = Math.Max(0, m_added - Span); f < m_added; ++f)
+                Split(f);
+        }
+
+        void Split(int f)
+        {
+            if (f >= all.Length)
+                return;
+            float[] frame = m_ring[f % m_ring.Length];
+            float sumAll = 0, sumKick = 0, sumSnare = 0, sumHat = 0;
+            for (int b = 1; b < m_bins; ++b)
+            {
+                int n = 0;
+                for (int t = f - Span; t <= f + Span; t += Step)
+                    m_time[n++] = m_ring[Math.Max(0, Math.Min(m_added - 1, t)) % m_ring.Length][b];
+                float held = Median(m_time, n);
+                // What rises above the held sound is the hit
+                float magnitude = (float)Math.Log(1 + 100 * Math.Max(0, frame[b] - held));
+                float rise = magnitude - m_previous[b];
+                m_previous[b] = magnitude;
+                if (rise <= 0)
+                    continue;
+                sumAll += rise;
+                if (b <= m_kickBins)
+                    sumKick += rise;
+                else if (b < m_hatBin)
+                    sumSnare += rise;
+                else
+                    sumHat += rise;
+            }
+            all[f] = sumAll;
+            kick[f] = sumKick;
+            snare[f] = sumSnare;
+            hat[f] = sumHat;
+        }
+
+        // Middle value of the first n (sorts them in place: n is small)
+        static float Median(float[] values, int n)
+        {
+            for (int i = 1; i < n; ++i)
+            {
+                float v = values[i];
+                int j = i - 1;
+                while (j >= 0 && values[j] > v)
+                {
+                    values[j + 1] = values[j];
+                    --j;
+                }
+                values[j + 1] = v;
+            }
+            return values[n / 2];
+        }
     }
 
     static void Whiten(float[] curve, int radius)
