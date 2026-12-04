@@ -1813,20 +1813,124 @@ public class AutoTempoDetector
     // 'chartStart' is where the chart's 0 is in the audio (the song's offset)
     public Map MapAuto(int beatsPerMeasure, double chosenBpm, Mode mode, double chartStart = 0)
     {
+        return MapAuto(beatsPerMeasure, chosenBpm, mode, chartStart, null);
+    }
+
+    // 'anchors': moments (audio seconds) the user marked as the first beat of a measure, or null
+    public Map MapAuto(int beatsPerMeasure, double chosenBpm, Mode mode, double chartStart, List<double> anchors)
+    {
         Map steady = MapSong(beatsPerMeasure, chosenBpm);
         if (mode != Mode.Follow || steady.segments.Count == 0)
         {
             KeepSteadyBeat(steady);
             SmoothRamps(steady);
             Tidy(steady, beatsPerMeasure, chartStart, true);
-            FindOddBars(steady, beatsPerMeasure);
+            if (anchors != null && anchors.Count > 0 && steady.segments.Count > 0)
+                ApplyAnchors(steady, anchors, beatsPerMeasure);
+            else
+                FindOddBars(steady, beatsPerMeasure);
             return steady;
         }
         Map followed = BestFollow(steady, beatsPerMeasure);
         followed.followed = true;
         // Following keeps its exact tempos: they are what it's for
         Tidy(followed, beatsPerMeasure, chartStart, false);
+        if (anchors != null && anchors.Count > 0 && followed.segments.Count > 0)
+            ApplyAnchors(followed, anchors, beatsPerMeasure);
         return followed;
+    }
+
+    const double AnchorToMapSeconds = 0.05;     // A mark this close to one of the map's beats goes onto it
+    const double AnchorSnapSeconds = 0.03;      // ...otherwise onto the clearest hit this close
+
+    // The tempo the map has at a moment
+    static double TempoAt(List<Segment> segments, double t)
+    {
+        double bpm = segments[0].bpm;
+        foreach (Segment segment in segments)
+        {
+            if (segment.downbeat > t)
+                break;
+            bpm = segment.bpm;
+        }
+        return bpm;
+    }
+
+    /// <summary>
+    /// Fits the map to the user's "beat 1 is here" marks: between two marks, as many measures as the map's tempo
+    /// there fits best, at the one tempo that lands exactly on both. Before the first mark and after the last, the
+    /// map is kept.
+    /// </summary>
+    void ApplyAnchors(Map map, List<double> anchors, int beatsPerMeasure)
+    {
+        List<double> marks = anchors.FindAll(t => !double.IsNaN(t) && !double.IsInfinity(t) && t >= 0 && t < duration);
+        if (marks.Count == 0)
+            return;
+        marks.Sort();
+        for (int i = marks.Count - 1; i > 0; --i)
+        {
+            if (marks[i] - marks[i - 1] < 0.1)
+                marks.RemoveAt(i);
+        }
+        List<Segment> old = map.segments;
+        // A mark placed by hand is a few ms off. Where the map already has a beat close by, that beat is where the
+        // music really is (it's lined up over many beats); elsewhere the mark goes onto the hit next to it.
+        List<double> oldBeats = SegmentBeats(old, 0, old.Count, duration);
+        for (int i = 0; i < marks.Count; ++i)
+        {
+            int index = oldBeats.BinarySearch(marks[i]);
+            if (index < 0)
+                index = ~index;
+            double nearest = double.NaN;
+            foreach (int k in new[] { index - 1, index })
+            {
+                if (k >= 0 && k < oldBeats.Count && (double.IsNaN(nearest) || Math.Abs(oldBeats[k] - marks[i]) < Math.Abs(nearest - marks[i])))
+                    nearest = oldBeats[k];
+            }
+            if (!double.IsNaN(nearest) && Math.Abs(nearest - marks[i]) <= AnchorToMapSeconds)
+                marks[i] = nearest;
+            else
+            {
+                double hit = SnapToOnset(marks[i], AnchorSnapSeconds);
+                if (!double.IsNaN(hit))
+                    marks[i] = hit;
+            }
+        }
+        double first = marks[0], last = marks[marks.Count - 1];
+        double lastBpm = TempoAt(old, last);
+        List<Segment> result = new List<Segment>();
+        foreach (Segment segment in old)
+        {
+            if (segment.downbeat < first - 0.05)
+                result.Add(segment);
+        }
+
+        for (int i = 0; i + 1 < marks.Count; ++i)
+        {
+            CheckDeadline();
+            double from = marks[i], to = marks[i + 1];
+            double bpm = TempoAt(old, (from + to) / 2);
+            double measure = 60 * beatsPerMeasure / bpm;
+            int count = Math.Max(1, (int)Math.Round((to - from) / measure));
+            // One steady tempo from mark to mark. (Nudging each measure, or each beat, onto the hits did worse on the
+            // test pack: hits wobble more than a drummer's tempo does over a few measures.)
+            Segment span = new Segment { downbeat = from, bpm = 60 * beatsPerMeasure * count / (to - from) };
+            if (i + 2 == marks.Count)
+                lastBpm = span.bpm;
+            result.Add(span);
+        }
+
+        // After the last mark: the tempo it ends in, until the map's next change after it
+        result.Add(new Segment { downbeat = last, bpm = lastBpm });
+        double settled = last + 60 * beatsPerMeasure / lastBpm;
+        foreach (Segment segment in old)
+        {
+            if (segment.downbeat > settled)
+                result.Add(segment);
+        }
+        map.segments = result;
+        map.oddBars.Clear();
+        map.unsureMeasures.RemoveAll(t => t >= first - 0.05 && t < last);
     }
 
     public static double OddBarCost = 30;     // Tuned on the test pack

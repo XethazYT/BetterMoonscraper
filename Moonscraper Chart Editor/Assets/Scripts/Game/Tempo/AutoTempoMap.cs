@@ -42,7 +42,7 @@ public class AutoTempoMap : MonoBehaviour
     static readonly AutoTempoDetector.Mode[] s_modes = { AutoTempoDetector.Mode.Auto, AutoTempoDetector.Mode.Follow };
     static readonly string[] s_modeNames = { "Auto", "Follow every beat" };
     string m_status = string.Empty;
-    Vector2 m_scroll, m_oddScroll;
+    Vector2 m_scroll, m_oddScroll, m_anchorScroll;
     const string OddBarsPref = "AutoTempo.OddBars";
     bool m_useOddBars = PlayerPrefs.GetInt(OddBarsPref, 1) != 0;
 
@@ -53,6 +53,11 @@ public class AutoTempoMap : MonoBehaviour
     bool m_tapping;             // Waiting for taps; ends when playback stops
     bool m_tapPlayed;           // Playback started since tapping began
     string m_tapStatus = string.Empty;
+
+    // "Beat 1 is here" marks (audio seconds) the map is fitted to, for songs whose tempo wanders
+    const KeyCode AnchorKey = KeyCode.Y;
+    readonly List<double> m_anchors = new List<double>();
+    bool m_anchorsChanged;      // Marks added or removed since the map was last made
 
     // Testing against a folder of finished charts (runs off the main thread too)
     TempoTest m_test;
@@ -155,6 +160,9 @@ public class AutoTempoMap : MonoBehaviour
     void Update()
     {
         UpdateTapping();
+        if (m_visible && m_map != null && m_editor != null && m_editor.currentState == ChartEditor.State.Playing
+            && !Services.IsTyping && Input.GetKeyDown(AnchorKey))
+            AddAnchor();
         if (m_working)
             return;
 
@@ -175,6 +183,8 @@ public class AutoTempoMap : MonoBehaviour
         {
             m_map = null;
             m_detector = null;
+            m_anchors.Clear();
+            m_anchorsChanged = false;
         }
     }
 
@@ -214,6 +224,8 @@ public class AutoTempoMap : MonoBehaviour
         int beats = m_beatsPerMeasure;
         AutoTempoDetector.Mode mode = m_mode;
         double chartStart = song.offset;
+        List<double> anchors = m_anchors.Count > 0 ? new List<double>(m_anchors) : null;
+        m_anchorsChanged = false;
 
         m_thread = new Thread(() =>
         {
@@ -221,7 +233,7 @@ public class AutoTempoMap : MonoBehaviour
             {
                 if (detector == null)
                     detector = new AutoTempoDetector(MixFiles(files), m_mixRate);
-                AutoTempoDetector.Map map = detector.MapAuto(beats, bpm, mode, chartStart);
+                AutoTempoDetector.Map map = detector.MapAuto(beats, bpm, mode, chartStart, anchors);
                 m_detector = detector;
                 m_pendingMap = map;
             }
@@ -403,6 +415,7 @@ public class AutoTempoMap : MonoBehaviour
             GUILayout.Label("The song comes in before the chart's start (Offset in Song Properties). Set Offset to 0 first.");
 
         DrawTapAlong();
+        DrawAnchors(song);
 
         GUILayout.Space(4);
         GUILayout.Label("Tip: turn on the Metronome (M) and play to hear it. Ctrl+Z undoes it.");
@@ -676,6 +689,64 @@ public class AutoTempoMap : MonoBehaviour
             return;
         Song song = m_editor.currentSong;
         m_editor.movement.SetPosition(song.TimeToTick((float)Math.Max(0, chartTime), song.resolution));
+    }
+
+    void AddAnchor()
+    {
+        double at = AudioNow();
+        foreach (double anchor in m_anchors)
+        {
+            if (Math.Abs(anchor - at) < 0.1)
+                return;
+        }
+        m_anchors.Add(at);
+        m_anchors.Sort();
+        m_anchorsChanged = true;
+    }
+
+    // Marks for where a measure starts: the map keeps to them, with one tempo from each to the next. For a live
+    // drummer, a mark every few measures through the parts it gets wrong.
+    void DrawAnchors(Song song)
+    {
+        GUILayout.Space(4);
+        GUILayout.Label(m_anchors.Count == 0
+            ? "Beat 1 marks: put the playhead on the first beat of a measure (or press " + AnchorKey + " while playing) and mark it. The map is fitted to your marks."
+            : "Beat 1 marks (" + m_anchors.Count + "). Between two marks it uses the one tempo that lands on both.");
+        GUILayout.BeginHorizontal();
+        if (GUILayout.Button("Beat 1 is here (" + AnchorKey + ")"))
+            AddAnchor();
+        GUI.enabled = m_anchors.Count > 0;
+        if (GUILayout.Button("Clear marks", GUILayout.Width(90)))
+        {
+            m_anchors.Clear();
+            m_anchorsChanged = true;
+        }
+        GUI.enabled = true;
+        GUILayout.EndHorizontal();
+        if (m_anchors.Count > 0)
+        {
+            int remove = -1;
+            m_anchorScroll = GUILayout.BeginScrollView(m_anchorScroll, GUILayout.MaxHeight(90));
+            for (int i = 0; i < m_anchors.Count; ++i)
+            {
+                GUILayout.BeginHorizontal();
+                double chartTime = m_anchors[i] - song.offset;
+                if (GUILayout.Button("Go to " + Utility.timeConvertion((float)chartTime)))
+                    JumpTo(chartTime);
+                if (GUILayout.Button("Remove", GUILayout.Width(70)))
+                    remove = i;
+                GUILayout.EndHorizontal();
+            }
+            GUILayout.EndScrollView();
+            // Removed after drawing, so the layout this frame matches the one it was measured with
+            if (remove >= 0)
+            {
+                m_anchors.RemoveAt(remove);
+                m_anchorsChanged = true;
+            }
+        }
+        if (m_anchorsChanged && GUILayout.Button("Fit the map to the marks"))
+            Analyse(m_map.startBpm);
     }
 
     // Bars of another length (3/4, 5/4...) at the same tempo: on or off, and where they are to check by ear
