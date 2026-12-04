@@ -970,7 +970,144 @@ public class AutoTempoDetector
         return best;
     }
 
-    // Whether a tempo fits the music straight after a moment: most of the next measures line up
+    const double WeakShare = 0.5;       // A ramp's beat this much weaker than its typical one is put on the smooth curve
+
+    // A slowdown or speed-up is mapped beat by beat, but where its beats are quiet (a long ritardando often fades)
+    // each one gets pulled to whatever noise is nearest and the markers wobble. Tempo changes smoothly, so a smooth
+    // curve is fitted through the run's beats (weighted by how clearly each is heard, ends fixed to the steady parts
+    // either side) and every weak beat is put on it. (Moving clear beats onto it too did worse on the test pack.)
+    void SmoothRamps(Map map)
+    {
+        List<Segment> segments = map.segments;
+        for (int i = 0; i < segments.Count; ++i)
+        {
+            if (segments[i].beats == null)
+                continue;
+            int j = i;
+            while (j + 1 < segments.Count && segments[j + 1].beats != null)
+                ++j;
+            SmoothRun(segments, i, j);
+            i = j;
+        }
+    }
+
+    void SmoothRun(List<Segment> segments, int first, int last)
+    {
+        // Only a run with steady music after it: an ending that winds down has no fixed end to fit to
+        if (last + 1 >= segments.Count)
+            return;
+        List<double> beats = new List<double>();
+        for (int i = first; i <= last; ++i)
+            beats.AddRange(segments[i].beats);
+        beats.Add(segments[last + 1].downbeat);
+        int count = beats.Count;
+        if (count < 5)
+            return;
+        double[] strength = new double[count];
+        List<double> sorted = new List<double>();
+        for (int k = 0; k < count; ++k)
+        {
+            strength[k] = PeakNear(m_onsets, beats[k], 0.02);
+            sorted.Add(strength[k]);
+        }
+        sorted.Sort();
+        double typical = Math.Max(1e-6, sorted[sorted.Count / 2]);
+
+        // t(x) = the straight line between the ends + x(1-x)(p + qx + rx^2), x = beat / last beat: exact at both ends
+        int K = count - 1;
+        double t0 = beats[0], tK = beats[K];
+        double[,] a = new double[3, 3];
+        double[] rhs = new double[3];
+        double[] basis = new double[3];
+        for (int k = 1; k < K; ++k)
+        {
+            double w = Math.Min(1, strength[k] / typical);
+            w *= w;
+            double x = k / (double)K;
+            double bump = x * (1 - x);
+            basis[0] = bump;
+            basis[1] = bump * x;
+            basis[2] = bump * x * x;
+            double target = beats[k] - (t0 + (tK - t0) * x);
+            for (int r = 0; r < 3; ++r)
+            {
+                rhs[r] += w * basis[r] * target;
+                for (int c = 0; c < 3; ++c)
+                    a[r, c] += w * basis[r] * basis[c];
+            }
+        }
+        for (int r = 0; r < 3; ++r)
+            a[r, r] += 1e-9;
+        double[] coef = Solve(a, rhs, 3);
+        if (coef == null)
+            return;
+
+        int index = 0;
+        for (int i = first; i <= last; ++i)
+        {
+            Segment segment = segments[i];
+            for (int b = 0; b < segment.beats.Length; ++b, ++index)
+            {
+                if (index == 0 || strength[index] >= typical * WeakShare)
+                    continue;
+                double x = index / (double)K;
+                segment.beats[b] = t0 + (tK - t0) * x + x * (1 - x) * (coef[0] + coef[1] * x + coef[2] * x * x);
+                if (segment.halves != null)
+                    segment.halves[b] = double.NaN;
+            }
+            if (segment.beats.Length > 0)
+                segment.downbeat = segment.beats[0];
+        }
+        // Each measure's tempo to match, so the markers line up with the next measure's start
+        for (int i = Math.Max(1, first - 1); i <= last; ++i)
+        {
+            Segment segment = segments[i];
+            if (segment.beats != null && segment.beats.Length > 0)
+                segment.bpm = 60 * segment.beats.Length / (segments[i + 1].downbeat - segment.downbeat);
+        }
+    }
+
+    // Gaussian elimination with partial pivoting; null if it can't be solved
+    static double[] Solve(double[,] a, double[] b, int n)
+    {
+        double[,] m = new double[n, n + 1];
+        for (int r = 0; r < n; ++r)
+        {
+            for (int c = 0; c < n; ++c)
+                m[r, c] = a[r, c];
+            m[r, n] = b[r];
+        }
+        for (int c = 0; c < n; ++c)
+        {
+            int pivot = c;
+            for (int r = c + 1; r < n; ++r)
+            {
+                if (Math.Abs(m[r, c]) > Math.Abs(m[pivot, c]))
+                    pivot = r;
+            }
+            if (Math.Abs(m[pivot, c]) < 1e-12)
+                return null;
+            for (int k = 0; k <= n; ++k)
+            {
+                double swap = m[c, k];
+                m[c, k] = m[pivot, k];
+                m[pivot, k] = swap;
+            }
+            for (int r = 0; r < n; ++r)
+            {
+                if (r == c)
+                    continue;
+                double f = m[r, c] / m[c, c];
+                for (int k = c; k <= n; ++k)
+                    m[r, k] -= f * m[c, k];
+            }
+        }
+        double[] x = new double[n];
+        for (int r = 0; r < n; ++r)
+            x[r] = m[r, n] / m[r, r];
+        return x;
+    }
+
     const double KeepShare = 0.9;       // The old beat is kept where it lines up at least this well against the change
 
     // Every beat of the segments from 'first' up to (not including) 'last', until 'end'
@@ -1051,6 +1188,7 @@ public class AutoTempoDetector
         }
     }
 
+    // Whether a tempo fits the music straight after a moment: most of the next measures line up
     bool FitsFrom(Candidate tempo, double at, int beatsPerMeasure)
     {
         double measure = 60 / tempo.bpm * beatsPerMeasure;
@@ -1661,6 +1799,7 @@ public class AutoTempoDetector
         if (mode != Mode.Follow || steady.segments.Count == 0)
         {
             KeepSteadyBeat(steady);
+            SmoothRamps(steady);
             Tidy(steady, beatsPerMeasure, chartStart, true);
             FindOddBars(steady, beatsPerMeasure);
             return steady;
