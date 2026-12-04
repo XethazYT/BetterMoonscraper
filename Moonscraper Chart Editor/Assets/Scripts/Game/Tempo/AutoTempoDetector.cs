@@ -854,6 +854,13 @@ public class AutoTempoDetector
         public bool followed;
         public double followScore;
         public double startBpm;     // The tempo picked from the choices, that the map starts from
+        public List<OddBar> oddBars = new List<OddBar>();     // Measures of another length (a bar of 3 or 5), in order
+    }
+
+    public class OddBar
+    {
+        public double start;        // Seconds into the audio
+        public int beats;
     }
 
     const int ChangeRunMeasures = 4;     // This many unsure measures within ChangeWindowMeasures means the tempo changed
@@ -964,6 +971,86 @@ public class AutoTempoDetector
     }
 
     // Whether a tempo fits the music straight after a moment: most of the next measures line up
+    const double KeepShare = 0.9;       // The old beat is kept where it lines up at least this well against the change
+
+    // Every beat of the segments from 'first' up to (not including) 'last', until 'end'
+    static List<double> SegmentBeats(List<Segment> segments, int first, int last, double end)
+    {
+        List<double> beats = new List<double>();
+        for (int i = first; i < last; ++i)
+        {
+            double until = i + 1 < segments.Count ? segments[i + 1].downbeat : end;
+            Segment segment = segments[i];
+            if (segment.beats != null)
+            {
+                foreach (double b in segment.beats)
+                {
+                    if (b < until - 0.001)
+                        beats.Add(b);
+                }
+                continue;
+            }
+            double period = 60 / segment.bpm;
+            for (double t = segment.downbeat; t < until - 0.001; t += period)
+                beats.Add(t);
+        }
+        return beats;
+    }
+
+    // How much of the strongest sound around each beat sits right on it (1 = all of it)
+    double ShareOnBeats(List<double> beats)
+    {
+        double on = 0, around = 0;
+        for (int i = 0; i < beats.Count; ++i)
+        {
+            double gap = i + 1 < beats.Count ? beats[i + 1] - beats[i] : (i > 0 ? beats[i] - beats[i - 1] : 0.5);
+            double offset;
+            on += PeakNear(m_onsets, beats[i], 0.02);
+            around += StrongestNear(beats[i], gap * 0.45, out offset);
+        }
+        return around > 0 ? on / around : 0;
+    }
+
+    // A change of time signature (a bar of 3 or 5, an odd-meter riff) moves where the measures start but keeps the
+    // beat, and the measure checks read it as a tempo change. Wherever the beat from before a change still lands on
+    // the music through it about as well as what was found, the beat never changed: keep it.
+    void KeepSteadyBeat(Map map)
+    {
+        List<Segment> segments = map.segments;
+        int i = 1;
+        while (i < segments.Count)
+        {
+            Segment previous = segments[i - 1];
+            if (previous.ramp || previous.beats != null)
+            {
+                ++i;
+                continue;
+            }
+            int j = i + 1;
+            while (j < segments.Count && (segments[j].ramp || segments[j].beats != null))
+                ++j;
+            double from = segments[i].downbeat, to = j < segments.Count ? segments[j].downbeat : duration;
+            double found = ShareOnBeats(SegmentBeats(segments, i, j, duration));
+            List<double> oldBeats = new List<double>();
+            double period = 60 / previous.bpm;
+            for (double t = previous.downbeat + Math.Ceiling((from - previous.downbeat) / period - 1e-6) * period; t < to - 0.001; t += period)
+                oldBeats.Add(t);
+            if (oldBeats.Count < 4 || ShareOnBeats(oldBeats) < found * KeepShare)
+            {
+                i = j;
+                continue;
+            }
+            segments.RemoveRange(i, j - i);
+            // The part after it is the same tempo again, on the same beat: one tempo all through
+            if (i < segments.Count && Math.Abs(segments[i].bpm / previous.bpm - 1) < 0.003)
+            {
+                double beatsIn = (segments[i].downbeat - previous.downbeat) / period;
+                if (Math.Abs(beatsIn - Math.Round(beatsIn)) * period < 0.025)
+                    segments.RemoveAt(i);
+            }
+        }
+    }
+
     bool FitsFrom(Candidate tempo, double at, int beatsPerMeasure)
     {
         double measure = 60 / tempo.bpm * beatsPerMeasure;
@@ -1451,6 +1538,7 @@ public class AutoTempoDetector
                 double changeAt = check.unsureMeasures[runStart];
                 m_pendingUnsure = check.unsureMeasures.GetRange(runStart, check.unsureMeasures.Count - runStart);
 
+                Segment current = map.segments[map.segments.Count - 1];
                 Candidate changed = NewTempoAt(changeAt, tempo);
                 if (changed != null && FitsFrom(changed, changeAt, beatsPerMeasure))
                 {
@@ -1460,7 +1548,6 @@ public class AutoTempoDetector
                     break;
                 }
 
-                Segment current = map.segments[map.segments.Count - 1];
                 Candidate after;
                 double afterDownbeat;
                 List<Segment> ramp = FindRamp(current, changeAt, beatsPerMeasure, out after, out afterDownbeat);
@@ -1573,7 +1660,9 @@ public class AutoTempoDetector
         Map steady = MapSong(beatsPerMeasure, chosenBpm);
         if (mode != Mode.Follow || steady.segments.Count == 0)
         {
+            KeepSteadyBeat(steady);
             Tidy(steady, beatsPerMeasure, chartStart, true);
+            FindOddBars(steady, beatsPerMeasure);
             return steady;
         }
         Map followed = BestFollow(steady, beatsPerMeasure);
@@ -1581,6 +1670,142 @@ public class AutoTempoDetector
         // Following keeps its exact tempos: they are what it's for
         Tidy(followed, beatsPerMeasure, chartStart, false);
         return followed;
+    }
+
+    public static double OddBarCost = 30;     // Tuned on the test pack
+    const int OddBarReach = 2;      // Bars this many beats shorter or longer than usual are looked for (2/4 to 6/4)
+
+    // Measures of another length: within each steady tempo, the measure lines are put where the strongest "a measure
+    // starts here" beats are (kick, chords changing, loudness changing), each measure the usual length or up to
+    // OddBarReach beats shorter or longer. An odd one costs OddBarCost, so it takes a clear, lasting move of the
+    // accents to bring one in.
+    void FindOddBars(Map map, int beatsPerMeasure)
+    {
+        map.oddBars.Clear();
+        for (int s = 0; s < map.segments.Count; ++s)
+        {
+            Segment segment = map.segments[s];
+            if (segment.ramp || segment.beats != null)
+                continue;
+            double end = s + 1 < map.segments.Count ? map.segments[s + 1].downbeat : duration;
+            double period = 60 / segment.bpm;
+            int count = (int)Math.Floor((end - segment.downbeat) / period + 0.5);
+            if (count < beatsPerMeasure * 8)
+                continue;
+
+            double[] kick = new double[count], chord = new double[count], loud = new double[count];
+            for (int k = 0; k < count; ++k)
+            {
+                double t = segment.downbeat + k * period;
+                kick[k] = PeakNear(m_kicks, t + KickLatencySeconds, 0.03) + 0.05 * PeakNear(m_onsets, t, 0.015);
+                chord[k] = ChordChange(t, period);
+                loud[k] = Math.Abs(Loudness(t, t + period) - Loudness(t - period, t));
+            }
+            double[] accent = new double[count];
+            foreach (double[] sign in new[] { kick, chord, loud })
+            {
+                double mean = 0, spread = 0;
+                foreach (double v in sign)
+                    mean += v;
+                mean /= count;
+                foreach (double v in sign)
+                    spread += (v - mean) * (v - mean);
+                spread = Math.Sqrt(spread / count);
+                if (spread <= 0)
+                    continue;
+                for (int k = 0; k < count; ++k)
+                    accent[k] += (sign[k] - mean) / spread;
+            }
+
+            // Best score with a measure line on beat k, and the measure length that got there
+            double[] best = new double[count + 1];
+            int[] from = new int[count + 1];
+            for (int k = 1; k <= count; ++k)
+                best[k] = double.MinValue;
+            best[0] = accent[0];
+            for (int k = 1; k <= count; ++k)
+            {
+                for (int length = Math.Max(2, beatsPerMeasure - OddBarReach); length <= beatsPerMeasure + OddBarReach; ++length)
+                {
+                    int previous = k - length;
+                    if (previous < 0 || best[previous] == double.MinValue)
+                        continue;
+                    // The song's (or the tempo's) last measure can be cut short for free
+                    double cost = length == beatsPerMeasure || k == count ? 0 : OddBarCost;
+                    double score = best[previous] - cost + (k < count ? accent[k] : 0);
+                    if (score > best[k])
+                    {
+                        best[k] = score;
+                        from[k] = previous;
+                    }
+                }
+            }
+            // Ending anywhere in the last measure
+            int last = count;
+            for (int k = Math.Max(0, count - beatsPerMeasure + 1); k <= count; ++k)
+            {
+                if (best[k] != double.MinValue && best[k] > best[last])
+                    last = k;
+            }
+            if (best[last] == double.MinValue)
+                continue;
+            List<OddBar> found = new List<OddBar>();
+            for (int k = last; k > 0; k = from[k])
+            {
+                int length = k - from[k];
+                if (length != beatsPerMeasure && k != count)
+                    found.Add(new OddBar { start = segment.downbeat + from[k] * period, beats = length });
+            }
+            found.Reverse();
+            map.oddBars.AddRange(found);
+        }
+    }
+
+    // How many beats (counting from the chart's start) the markers put before a moment of the chart
+    public static double BeatPosition(List<Marker> markers, int beatsPerMeasure, double chartTime)
+    {
+        double time = 0;
+        for (int i = 0; i < markers.Count; ++i)
+        {
+            double position = markers[i].measure * beatsPerMeasure + markers[i].beat;
+            double beatLength = 60 / markers[i].bpm;
+            if (i + 1 < markers.Count)
+            {
+                double next = markers[i + 1].measure * beatsPerMeasure + markers[i + 1].beat;
+                double nextTime = time + (next - position) * beatLength;
+                if (chartTime >= nextTime)
+                {
+                    time = nextTime;
+                    continue;
+                }
+            }
+            return position + (chartTime - time) / beatLength;
+        }
+        return 0;
+    }
+
+    public class SignatureMarker
+    {
+        public int beat;            // Beats from the chart's start
+        public int beatsPerMeasure;
+    }
+
+    /// <summary>The time signature markers for a map's odd bars: each odd bar, then back to the usual.</summary>
+    public static List<SignatureMarker> ToSignatures(List<Marker> markers, List<OddBar> oddBars, double chartStart, int beatsPerMeasure)
+    {
+        List<SignatureMarker> signatures = new List<SignatureMarker>();
+        foreach (OddBar bar in oddBars)
+        {
+            int beat = (int)Math.Round(BeatPosition(markers, beatsPerMeasure, bar.start - chartStart));
+            if (beat <= 0)
+                continue;
+            if (signatures.Count > 0 && signatures[signatures.Count - 1].beat == beat)
+                signatures.RemoveAt(signatures.Count - 1);      // The odd bar comes straight after the last one
+            if (signatures.Count == 0 || signatures[signatures.Count - 1].beatsPerMeasure != bar.beats)
+                signatures.Add(new SignatureMarker { beat = beat, beatsPerMeasure = bar.beats });
+            signatures.Add(new SignatureMarker { beat = beat + bar.beats, beatsPerMeasure = beatsPerMeasure });
+        }
+        return signatures;
     }
 
     const double StartSnapSeconds = 0.05;   // A first downbeat this close to a measure line from the chart's start sits on it
@@ -1878,6 +2103,12 @@ public class AutoTempoDetector
     /// </summary>
     public static List<Marker> ToMarkers(List<Segment> segments, double chartStart, int beatsPerMeasure)
     {
+        return ToMarkers(segments, chartStart, beatsPerMeasure, null);
+    }
+
+    // With 'oddBars', the measures of another length are counted in, so the markers after them stay on their beats
+    public static List<Marker> ToMarkers(List<Segment> segments, double chartStart, int beatsPerMeasure, List<OddBar> oddBars)
+    {
         List<Marker> markers = new List<Marker>();
         if (segments.Count == 0)
             return markers;
@@ -1905,10 +2136,26 @@ public class AutoTempoDetector
             markers.Add(new Marker { measure = measure, bpm = segments[0].bpm });
         measure += firstLine;
 
+        double shift = 0;   // Beats the odd bars so far added (or took away)
+        int firstShifted = markers.Count;
         for (int i = 1; i < segments.Count; ++i)
         {
             double length = 60 / segments[i - 1].bpm * beatsPerMeasure;
             double gap = segments[i].downbeat - segments[i - 1].downbeat;
+            int extra = 0;
+            if (oddBars != null)
+            {
+                foreach (OddBar bar in oddBars)
+                {
+                    if (bar.start >= segments[i - 1].downbeat - 0.001 && bar.start < segments[i].downbeat - 0.001)
+                        extra += bar.beats - beatsPerMeasure;
+                }
+            }
+            gap -= extra * 60 / segments[i - 1].bpm;
+            for (int m = firstShifted; m < markers.Count; ++m)
+                markers[m].beat += shift;
+            firstShifted = markers.Count;
+            shift += extra;
             int count = Math.Max(1, (int)Math.Round(gap / length));
             double last = gap - (count - 1) * length;     // The measure that brings the next downbeat onto a line
             // A nudge of a percent or so is just the new part's start found a few milliseconds off: no marker for it
@@ -1945,6 +2192,9 @@ public class AutoTempoDetector
                 markers.Add(new Marker { measure = measure, beat = b + 0.5, bpm = 30 / (next - half) });
             }
         }
+
+        for (int m = firstShifted; m < markers.Count; ++m)
+            markers[m].beat += shift;
 
         // Two markers on one beat: the later one wins
         for (int i = markers.Count - 2; i >= 0; --i)
