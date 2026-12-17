@@ -1445,6 +1445,7 @@ public class AutoTempoDetector
     }
 
     const double StartSnapSeconds = 0.05;   // A first downbeat this close to a measure line from the chart's start sits on it
+    const double StartAtZeroSeconds = 0.05; // Music this close after the chart's start counts as starting at tick 0
     const double WholeBpmShare = 0.7;       // A steady tempo rounds to a whole BPM when that lines up at least this well
     const double OneTempoShare = 0.97;      // One whole BPM for the whole song, when its beat lines hit at least this well
 
@@ -1460,7 +1461,82 @@ public class AutoTempoDetector
             if (map.segments.Count > 1)
                 TryOneTempo(map, beatsPerMeasure);
         }
+        StartOnFirstNote(map, beatsPerMeasure, chartStart);
         SnapStart(map, beatsPerMeasure, chartStart);
+    }
+
+    /// <summary>
+    /// For when the beats it found sit halfway between the real ones (hi-hats or claps on every off-beat can be
+    /// sharper than the beat itself): moves the whole map half a beat, then starts it on the first note again.
+    /// </summary>
+    public void ShiftHalfBeat(Map map, int beatsPerMeasure, double chartStart)
+    {
+        if (map.segments.Count == 0)
+            return;
+        // Earlier where that still starts after the chart's start, otherwise later
+        double firstHalf = 30 / map.segments[0].bpm;
+        double direction = map.segments[0].downbeat - firstHalf >= chartStart - 0.01 ? -1 : 1;
+        foreach (Segment segment in map.segments)
+        {
+            double shift = direction * 30 / segment.bpm;
+            segment.downbeat += shift;
+            if (segment.beats != null)
+            {
+                for (int i = 0; i < segment.beats.Length; ++i)
+                    segment.beats[i] += shift;
+            }
+            if (segment.halves != null)
+            {
+                for (int i = 0; i < segment.halves.Length; ++i)
+                    segment.halves[i] += shift;
+            }
+        }
+        if (map.segments[0].downbeat < chartStart)
+            map.segments[0].downbeat = chartStart;
+        StartOnFirstNote(map, beatsPerMeasure, chartStart);
+        SnapStart(map, beatsPerMeasure, chartStart);
+    }
+
+    // The song's tempo starts on the first note, on a measure line, even where the measure with the most kick (the
+    // downbeat it found) comes later: the lead-in before it is then whole measures sized to land on that note. A song
+    // with tempo changes after it moves back whole measures only, so each change still starts on one of its measures.
+    void StartOnFirstNote(Map map, int beatsPerMeasure, double chartStart)
+    {
+        Segment start = map.segments[0];
+        if (start.ramp || start.beats != null || start.downbeat <= chartStart + 0.01)
+            return;
+        double period = 60 / start.bpm;
+        double end = map.segments.Count > 1 ? map.segments[1].downbeat : duration;
+        if (start.downbeat + period > end)
+            return;
+        // The kick on a typical beat, to tell a quiet first beat (a fade-in) from silence
+        List<float> kicks = new List<float>();
+        for (double t = start.downbeat; t < Math.Min(end, start.downbeat + SectionSeconds); t += period)
+            kicks.Add(PeakNear(m_kicks, t + KickLatencySeconds, 0.03));
+        kicks.Sort();
+        float typicalKick = kicks.Count > 0 ? kicks[kicks.Count / 2] : 0;
+
+        // Back one beat at a time while the music is already playing there (or a kick sounds on the beat, softer
+        // than the loud start finds), never before the chart's start
+        int back = 0;
+        while (true)
+        {
+            double earlier = start.downbeat - (back + 1) * period;
+            if (earlier < chartStart - 0.01)
+                break;
+            bool playing = earlier >= map.musicStart - period * 0.25
+                || (typicalKick > 0 && PeakNear(m_kicks, earlier + KickLatencySeconds, 0.03) >= typicalKick * 0.5);
+            if (!playing)
+                break;
+            ++back;
+        }
+        if (map.segments.Count > 1)
+            back -= back % beatsPerMeasure;
+        if (back <= 0)
+            return;
+        start.downbeat -= back * period;
+        if (start.downbeat < chartStart)
+            start.downbeat = chartStart;    // A hair before the chart's start: the song comes in right on it
     }
 
     void RoundSteadyTempos(Map map)
@@ -1545,6 +1621,8 @@ public class AutoTempoDetector
         double measure = period * beatsPerMeasure;
         double lead = start.downbeat - chartStart;
         int measures = Math.Max(0, (int)Math.Round(lead / measure));
+        if (measures == 0)
+            return;     // Less than half a measure in: Apply moves the song's Offset onto it instead (see StartOffset)
         double miss = lead - measures * measure;
         if (Math.Abs(miss) > Math.Min(StartSnapSeconds, period / 8))
             return;
@@ -1725,6 +1803,22 @@ public class AutoTempoDetector
         return downbeat;
     }
 
+    /// <summary>
+    /// Where the chart's 0 should be in the audio when the song comes in less than half a measure after it: a lead-in
+    /// that short would need a huge BPM, so the song's Offset takes the gap and the tempo starts at tick 0. NaN when
+    /// the Offset should stay as it is.
+    /// </summary>
+    public static double StartOffset(List<Segment> segments, double chartStart, int beatsPerMeasure)
+    {
+        if (segments.Count == 0)
+            return double.NaN;
+        double lead = segments[0].downbeat - chartStart;
+        double measure = 60 / segments[0].bpm * beatsPerMeasure;
+        if (lead <= StartAtZeroSeconds || lead >= measure / 2)
+            return double.NaN;
+        return segments[0].downbeat;
+    }
+
     public class Marker
     {
         public int measure;     // Counting from the chart's start
@@ -1747,7 +1841,7 @@ public class AutoTempoDetector
         double lead = segments[0].downbeat - chartStart;
         int measure = 0;
         int firstLine = 0;      // The measure whose line is the first downbeat
-        if (lead > 0.01)
+        if (lead > StartAtZeroSeconds)
         {
             int count = (int)Math.Round(lead / firstMeasure);
             if (count == 0)
