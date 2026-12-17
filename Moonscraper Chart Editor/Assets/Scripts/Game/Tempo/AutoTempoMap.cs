@@ -44,6 +44,13 @@ public class AutoTempoMap : MonoBehaviour
     string m_status = string.Empty;
     Vector2 m_scroll;
 
+    // IMGUI lays the window out, then draws it, and both passes must ask for the same controls. The background
+    // threads can change m_working and the folder test counts in between, so what's drawn is decided once per frame,
+    // on the Layout pass, and the draw pass uses that.
+    bool m_drawWorking;
+    bool m_drawTestCounted;
+    bool m_drawTestFinished;
+
     // Tap-along: beats tapped with T (or the Tap button) while the song plays, in audio seconds
     const KeyCode TapKey = KeyCode.T;
     const double SnapWindow = 0.07;
@@ -233,6 +240,7 @@ public class AutoTempoMap : MonoBehaviour
             }
         });
         m_thread.IsBackground = true;
+        m_thread.Priority = System.Threading.ThreadPriority.BelowNormal;     // Keeps the editor responsive on laptops
         m_thread.Start();
     }
 
@@ -285,13 +293,20 @@ public class AutoTempoMap : MonoBehaviour
 
     void DrawWindow(int id)
     {
+        if (UnityEngine.Event.current.type == EventType.Layout)
+        {
+            m_drawWorking = m_working;
+            m_drawTestCounted = m_test != null && m_test.done + m_test.failed > 0;
+            m_drawTestFinished = m_test != null && m_test.finished;
+        }
+
         if (m_test != null)
         {
             DrawTest();
             return;
         }
 
-        if (m_working)
+        if (m_drawWorking)
         {
             GUILayout.Label(m_status);
             DrawClose();
@@ -587,7 +602,7 @@ public class AutoTempoMap : MonoBehaviour
 
     void DrawClose()
     {
-        if (!m_working && GUILayout.Button("Test on a songs folder..."))
+        if (!m_drawWorking && GUILayout.Button("Test on a songs folder..."))
             StartTest();
         if (GUILayout.Button("Close"))
             m_visible = false;
@@ -629,9 +644,9 @@ public class AutoTempoMap : MonoBehaviour
     {
         GUILayout.Label("Testing Auto Tempo Map against your charts (they're only read, never changed).");
         GUILayout.Label(m_test.status);
-        if (m_test.done + m_test.failed > 0)
+        if (m_drawTestCounted)
             GUILayout.Label(m_test.done + " tested" + (m_test.failed > 0 ? ", " + m_test.failed + " skipped" : ""));
-        if (!m_test.finished)
+        if (!m_drawTestFinished)
         {
             if (GUILayout.Button(m_test.stop ? "Stopping after this song..." : "Stop"))
                 m_test.Stop();
