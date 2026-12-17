@@ -562,8 +562,9 @@ public class GroupSelectPanelController : MonoBehaviour
     // one would go, and how far the notes were dragged doesn't change the step. The last note may sit anywhere from
     // one gap short of the line to on it, so the line count is the one that range fits best. Slower patterns (a
     // note per line or less, or too few notes to tell) snap to the nearest step in 8s, or 1, 2, 3, 4, 6 or 12.
-    // A last note already on a line stays there, with the notes spread evenly up to it (9 notes over one line is
-    // step 64), as long as that spacing is a whole step; otherwise the rule above applies.
+    // A last note already on a line, or on any 1/32 spot between lines (an off-beat), stays there, with the notes
+    // spread evenly up to it (9 notes over one line is step 64). If that spacing isn't a whole step the notes land
+    // on the nearest tick, so gaps can differ by a tick, but the end point the charter placed is kept.
     double EqualSpacingGap(uint startTick, uint tickDiff, int totalNotes)
     {
         Song song = editor.currentSong;
@@ -574,15 +575,11 @@ public class GroupSelectPanelController : MonoBehaviour
 
         int gaps = totalNotes - 1;
         const double OnLineTicks = 1;   // Rounding when a note was placed on the line
-        double fromLine = (startTick + tickDiff - ts.tick) % lineGap;
-        bool lastOnLine = System.Math.Min(fromLine, lineGap - fromLine) <= OnLineTicks;
-        if (lastOnLine && tickDiff > 0)
-        {
-            double step = wholeNote * gaps / tickDiff;
-            double wholeStep = System.Math.Round(step);
-            if (wholeStep >= 1 && System.Math.Abs(wholeNote * gaps / wholeStep - tickDiff) <= OnLineTicks)
-                return (double)tickDiff / gaps;
-        }
+        double gridGap = wholeNote / 32;   // Lines and the 1/32 off-beats between them
+        double fromGrid = (startTick + tickDiff - ts.tick) % gridGap;
+        bool lastOnGrid = System.Math.Min(fromGrid, gridGap - fromGrid) <= OnLineTicks;
+        if (lastOnGrid && tickDiff > 0)
+            return (double)tickDiff / gaps;
 
         int bestLines = 1;
         double bestMiss = double.MaxValue;
