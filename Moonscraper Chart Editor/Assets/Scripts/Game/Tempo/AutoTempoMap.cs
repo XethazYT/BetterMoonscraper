@@ -293,7 +293,7 @@ public class AutoTempoMap : MonoBehaviour
 
     void DrawWindow(int id)
     {
-        if (Event.current.type == EventType.Layout)
+        if (UnityEngine.Event.current.type == EventType.Layout)
         {
             m_drawWorking = m_working;
             m_drawTestCounted = m_test != null && m_test.done + m_test.failed > 0;
