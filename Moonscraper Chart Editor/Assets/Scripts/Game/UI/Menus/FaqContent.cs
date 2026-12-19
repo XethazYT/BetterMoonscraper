@@ -46,7 +46,8 @@ public class FaqContent : MonoBehaviour
           "Press F11 or Escape to go back to editing." },
         { "How do I slow the song down to chart fast parts?",
           "Use the Speed slider in the left panel. Below 1x the notes spread out so dense parts are easier to place; " +
-          "tick Non-Spaced Notes for Slowdown to keep normal spacing. Pitched Speedups changes the pitch with the speed." },
+          "tick Non-Spaced Notes for Slowdown to keep normal spacing. Above 1x the notes keep normal spacing and scroll faster; " +
+          "tick Non-Spaced Notes for Speedup to keep the scroll speed instead. Pitched Speedups changes the pitch with the speed." },
         { "Can I find the BPM automatically?",
           "Tools > Auto Tempo Map (Experimental) listens to the audio and places BPM markers. It is still experimental, so always check the result against the song." },
         { "How do I use my Clone Hero colors, highway and background?",

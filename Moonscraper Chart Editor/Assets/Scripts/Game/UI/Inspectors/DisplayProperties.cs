@@ -455,7 +455,7 @@ public class DisplayProperties : UpdateableService
         editor.events.hyperspeedChangeEvent.Fire();
     }
 
-    // "Pitched Speedups", "Non-Spaced Notes for Slowdown", "Note Flames" and "Song Video", under the Gem Size and Highway Transparency sliders
+    // "Pitched Speedups", "Non-Spaced Notes for Slowdown" and "for Speedup", "Note Flames" and "Song Video", under the Gem Size and Highway Transparency sliders
     // (slidersHeight below the highway length slider), copied from the Clap row
     void AddSpeedToggles(float slidersHeight)
     {
@@ -477,8 +477,16 @@ public class DisplayProperties : UpdateableService
             editor.events.hyperspeedChangeEvent.Fire();
             KeepPlayTime(playTime);
         });
-        MakeSpeedToggle("Note Flames:", y - 76, NoteFlames.isEnabled, (on) => NoteFlames.isEnabled = on);
-        MakeSpeedToggle("Song Video:", y - 110, SongVideoBackground.isEnabled, (on) =>
+        // Wraps onto three lines like the Slowdown one above, so the same 46 step
+        MakeSpeedToggle("Non-Spaced Notes for Speedup:", y - 76, SpeedOptions.nonSpacedSpeedup, (on) =>
+        {
+            float playTime = PlayTime();
+            SpeedOptions.nonSpacedSpeedup = on;
+            editor.events.hyperspeedChangeEvent.Fire();
+            KeepPlayTime(playTime);
+        });
+        MakeSpeedToggle("Note Flames:", y - 122, NoteFlames.isEnabled, (on) => NoteFlames.isEnabled = on);
+        MakeSpeedToggle("Song Video:", y - 156, SongVideoBackground.isEnabled, (on) =>
         {
             SongVideoBackground.isEnabled = on;
             if (on && !string.IsNullOrEmpty(SongVideoBackground.status) && !SongVideoBackground.status.StartsWith("Loading")
@@ -486,7 +494,7 @@ public class DisplayProperties : UpdateableService
                 editor.services.notificationBar.PushNotification(SongVideoBackground.status.TrimEnd('.').ToUpperInvariant(), 3, true);
         });
 
-        content.sizeDelta = new Vector2(content.sizeDelta.x, content.sizeDelta.y + 165);
+        content.sizeDelta = new Vector2(content.sizeDelta.x, content.sizeDelta.y + 211);
     }
 
     // "Gem Size", right under Highway Length, copied from its label and slider. Returns how far down it went.

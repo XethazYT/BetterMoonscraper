@@ -565,15 +565,19 @@ public class ChartEditor : UnitySingleton<ChartEditor>
 
     /// <summary>
     /// How far apart notes a second apart are drawn. At 1x and faster the notes keep their 1x spacing (a sped up song
-    /// just scrolls faster). Slower than 1x spreads them out like Moonscraper always did, which makes dense patterns
-    /// easier to chart, unless "Non-Spaced Notes for Slowdown" keeps the 1x spacing there too, for previewing.
+    /// just scrolls faster), unless "Non-Spaced Notes for Speedup" keeps the scroll speed instead, squeezing them
+    /// closer. Slower than 1x spreads them out like Moonscraper always did, which makes dense patterns easier to
+    /// chart, unless "Non-Spaced Notes for Slowdown" keeps the 1x spacing there too, for previewing.
     /// </summary>
     public static float worldUnitsPerSecond
     {
         get
         {
             float speed = Mathf.Max(Globals.gameSettings.gameSpeed, 0.01f);
-            if (speed >= 1 || SpeedOptions.nonSpacedSlowdown)
+            bool keepSpacing = speed > 1 ? !SpeedOptions.nonSpacedSpeedup
+                             : speed < 1 ? SpeedOptions.nonSpacedSlowdown
+                             : true;
+            if (keepSpacing)
                 return Globals.gameSettings.hyperspeed;
             return Globals.gameSettings.hyperspeed / speed;
         }
