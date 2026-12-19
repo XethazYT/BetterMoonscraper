@@ -51,6 +51,14 @@ public class AutoTempoDetector
 
     float[] m_onsets;               // Whole mix
     float[] m_kicks;                // Low end only
+    float[] m_mixOnsets;            // The whole mix's curve before the drums were mixed into m_onsets (what's saved)
+    // Drum hits only: sustained sounds (guitars, vocals, bass notes) taken out first, by comparing each moment's
+    // spectrum with the moments around it (a held note stays put, a hit comes and goes).
+    // Null for a test pack saved before these existed.
+    float[] m_percAll;              // Every drum
+    float[] m_percKick;             // Low end: kick
+    float[] m_percSnare;            // Middle: snare, toms
+    float[] m_percHat;              // Top: hi-hats, cymbals
     double[] m_energySums;          // Running total of each frame's loudness (log), for averages over a stretch
     double[] m_chromaSums;          // Running totals of each frame's share per pitch class (12 a frame)
     double m_hopSeconds;
@@ -89,7 +97,7 @@ public class AutoTempoDetector
 
     AutoTempoDetector() { }
 
-    const int FeatureVersion = 1;
+    const int FeatureVersion = 2;
     const int ChromaBlock = 8;      // Frames averaged together for each saved pitch-class share
 
     /// <summary>
@@ -106,11 +114,16 @@ public class AutoTempoDetector
         writer.Write(frames);
         // A byte each, on a square-root scale: fine steps for the quiet values the checks compare against
         for (int f = 0; f < frames; ++f)
-            writer.Write(ToByte(Math.Sqrt(m_onsets[f]) * 40));
+            writer.Write(ToByte(Math.Sqrt((m_mixOnsets ?? m_onsets)[f]) * 40));
         for (int f = 0; f < frames; ++f)
             writer.Write(ToByte(Math.Sqrt(m_kicks[f]) * 40));
         for (int f = 0; f < frames; ++f)
             writer.Write(ToByte((m_energySums[f + 1] - m_energySums[f]) * 12));
+        foreach (float[] curve in new float[][] { m_percAll, m_percKick, m_percSnare, m_percHat })
+        {
+            for (int f = 0; f < frames; ++f)
+                writer.Write(ToByte(Math.Sqrt(curve[f]) * 40));
+        }
         for (int f = 0; f < frames; f += ChromaBlock)
         {
             int end = Math.Min(frames, f + ChromaBlock);
@@ -124,7 +137,8 @@ public class AutoTempoDetector
 
     public static AutoTempoDetector ReadFeatures(System.IO.BinaryReader reader)
     {
-        if (reader.ReadInt32() != FeatureVersion)
+        int version = reader.ReadInt32();
+        if (version < 1 || version > FeatureVersion)
             throw new Exception("unknown feature version");
         AutoTempoDetector detector = new AutoTempoDetector();
         detector.duration = reader.ReadDouble();
@@ -141,6 +155,21 @@ public class AutoTempoDetector
             detector.m_kicks[f] = (float)Math.Pow(reader.ReadByte() / 40.0, 2);
         for (int f = 0; f < frames; ++f)
             detector.m_energySums[f + 1] = detector.m_energySums[f] + reader.ReadByte() / 12.0;
+        if (version >= 2)
+        {
+            float[][] curves = new float[4][];
+            for (int c = 0; c < 4; ++c)
+            {
+                curves[c] = new float[frames];
+                for (int f = 0; f < frames; ++f)
+                    curves[c][f] = (float)Math.Pow(reader.ReadByte() / 40.0, 2);
+            }
+            detector.m_percAll = curves[0];
+            detector.m_percKick = curves[1];
+            detector.m_percSnare = curves[2];
+            detector.m_percHat = curves[3];
+            detector.UseDrums();
+        }
         for (int f = 0; f < frames; f += ChromaBlock)
         {
             int end = Math.Min(frames, f + ChromaBlock);
@@ -203,6 +232,7 @@ public class AutoTempoDetector
         m_energySums = new double[frames + 1];
         m_chromaSums = new double[(frames + 1) * 12];
         double[] chroma = new double[12];
+        DrumSplitter drums = new DrumSplitter(frames, bins, rate);
 
         for (int f = 0; f < frames; ++f)
         {
@@ -235,7 +265,9 @@ public class AutoTempoDetector
                         kick += rise;
                 }
                 previous[b] = magnitude;
+                drums.Add(b, (float)linear);
             }
+            drums.EndFrame();
             m_onsets[f] = flux;
             m_kicks[f] = kick;
             m_energySums[f + 1] = m_energySums[f] + Math.Log(1 + energy);
@@ -243,9 +275,134 @@ public class AutoTempoDetector
                 m_chromaSums[(f + 1) * 12 + k] = m_chromaSums[f * 12 + k] + (chromaTotal > 0 ? chroma[k] / chromaTotal : 0);
         }
 
+        drums.Finish();
+        m_percAll = drums.all;
+        m_percKick = drums.kick;
+        m_percSnare = drums.snare;
+        m_percHat = drums.hat;
+
         // Only what stands out from the moment around it counts, so loud sections don't outweigh quiet ones
-        Whiten(m_onsets, (int)(0.4 / m_hopSeconds));
-        Whiten(m_kicks, (int)(0.4 / m_hopSeconds));
+        int radius = (int)(0.4 / m_hopSeconds);
+        foreach (float[] curve in new float[][] { m_onsets, m_kicks, m_percAll, m_percKick, m_percSnare, m_percHat })
+            Whiten(curve, radius);
+        UseDrums();
+    }
+
+    // How the beat's onset curve is mixed: the whole mix, the kick and the snare alike. Hi-hats left out: a loud
+    // off-beat hat is what put beat lines between the real beats. (Tuned on a 200-song sample of the drum pack.)
+    const double DrumMixWeight = 1, KickWeight = 1, SnareWeight = 1;
+
+    // The onset curve the beat is found from, leaning on the drums
+    void UseDrums()
+    {
+        if (m_percAll == null)
+            return;
+        m_mixOnsets = (float[])m_onsets.Clone();
+        double total = DrumMixWeight + KickWeight + SnareWeight;
+        for (int f = 0; f < m_onsets.Length; ++f)
+            m_onsets[f] = (float)((DrumMixWeight * m_onsets[f] + KickWeight * m_percKick[f] + SnareWeight * m_percSnare[f]) / total);
+    }
+
+    /// <summary>
+    /// Takes the sustained sound out of each frame's spectrum and keeps what's left (drum hits), as onset curves for
+    /// the kick, snare and hi-hat ranges. The held sound in each bin is its middle value over the moments around it
+    /// (median filtering, as in harmonic/percussive separation); only what rises above it counts.
+    /// Works a few frames behind, so the moments after each frame are known too.
+    /// </summary>
+    class DrumSplitter
+    {
+        const int Span = 16;        // Frames either side looked at, in time (about 90 ms)
+        const int Step = 4;         // ...every Step-th of them
+        const double KickMaxHz = 160, HatMinHz = 2500;
+
+        public float[] all, kick, snare, hat;
+        readonly float[][] m_ring = new float[Span * 2 + 1][];
+        readonly float[] m_previous;
+        readonly float[] m_time = new float[Span * 2 / Step + 1];
+        readonly int m_bins, m_kickBins, m_hatBin;
+        int m_added;    // Frames added so far
+
+        public DrumSplitter(int frames, int bins, int rate)
+        {
+            all = new float[frames];
+            kick = new float[frames];
+            snare = new float[frames];
+            hat = new float[frames];
+            m_bins = bins;
+            for (int i = 0; i < m_ring.Length; ++i)
+                m_ring[i] = new float[bins];
+            m_previous = new float[bins];
+            int window = bins * 2;
+            m_kickBins = Math.Max(2, (int)(KickMaxHz * window / rate));
+            m_hatBin = Math.Min(bins - 1, (int)(HatMinHz * window / rate));
+        }
+
+        public void Add(int bin, float magnitude)
+        {
+            m_ring[m_added % m_ring.Length][bin] = magnitude;
+        }
+
+        public void EndFrame()
+        {
+            ++m_added;
+            if (m_added > Span)
+                Split(m_added - 1 - Span);
+        }
+
+        public void Finish()
+        {
+            for (int f = Math.Max(0, m_added - Span); f < m_added; ++f)
+                Split(f);
+        }
+
+        void Split(int f)
+        {
+            if (f >= all.Length)
+                return;
+            float[] frame = m_ring[f % m_ring.Length];
+            float sumAll = 0, sumKick = 0, sumSnare = 0, sumHat = 0;
+            for (int b = 1; b < m_bins; ++b)
+            {
+                int n = 0;
+                for (int t = f - Span; t <= f + Span; t += Step)
+                    m_time[n++] = m_ring[Math.Max(0, Math.Min(m_added - 1, t)) % m_ring.Length][b];
+                float held = Median(m_time, n);
+                // What rises above the held sound is the hit
+                float magnitude = (float)Math.Log(1 + 100 * Math.Max(0, frame[b] - held));
+                float rise = magnitude - m_previous[b];
+                m_previous[b] = magnitude;
+                if (rise <= 0)
+                    continue;
+                sumAll += rise;
+                if (b <= m_kickBins)
+                    sumKick += rise;
+                else if (b < m_hatBin)
+                    sumSnare += rise;
+                else
+                    sumHat += rise;
+            }
+            all[f] = sumAll;
+            kick[f] = sumKick;
+            snare[f] = sumSnare;
+            hat[f] = sumHat;
+        }
+
+        // Middle value of the first n (sorts them in place: n is small)
+        static float Median(float[] values, int n)
+        {
+            for (int i = 1; i < n; ++i)
+            {
+                float v = values[i];
+                int j = i - 1;
+                while (j >= 0 && values[j] > v)
+                {
+                    values[j + 1] = values[j];
+                    --j;
+                }
+                values[j + 1] = v;
+            }
+            return values[n / 2];
+        }
     }
 
     static void Whiten(float[] curve, int radius)
@@ -715,6 +872,13 @@ public class AutoTempoDetector
         public bool followed;
         public double followScore;
         public double startBpm;     // The tempo picked from the choices, that the map starts from
+        public List<OddBar> oddBars = new List<OddBar>();     // Measures of another length (a bar of 3 or 5), in order
+    }
+
+    public class OddBar
+    {
+        public double start;        // Seconds into the audio
+        public int beats;
     }
 
     const int ChangeRunMeasures = 4;     // This many unsure measures within ChangeWindowMeasures means the tempo changed
@@ -822,6 +986,224 @@ public class AutoTempoDetector
             }
         }
         return best;
+    }
+
+    const double WeakShare = 0.5;       // A ramp's beat this much weaker than its typical one is put on the smooth curve
+
+    // A slowdown or speed-up is mapped beat by beat, but where its beats are quiet (a long ritardando often fades)
+    // each one gets pulled to whatever noise is nearest and the markers wobble. Tempo changes smoothly, so a smooth
+    // curve is fitted through the run's beats (weighted by how clearly each is heard, ends fixed to the steady parts
+    // either side) and every weak beat is put on it. (Moving clear beats onto it too did worse on the test pack.)
+    void SmoothRamps(Map map)
+    {
+        List<Segment> segments = map.segments;
+        for (int i = 0; i < segments.Count; ++i)
+        {
+            if (segments[i].beats == null)
+                continue;
+            int j = i;
+            while (j + 1 < segments.Count && segments[j + 1].beats != null)
+                ++j;
+            SmoothRun(segments, i, j);
+            i = j;
+        }
+    }
+
+    void SmoothRun(List<Segment> segments, int first, int last)
+    {
+        // Only a run with steady music after it: an ending that winds down has no fixed end to fit to
+        if (last + 1 >= segments.Count)
+            return;
+        List<double> beats = new List<double>();
+        for (int i = first; i <= last; ++i)
+            beats.AddRange(segments[i].beats);
+        beats.Add(segments[last + 1].downbeat);
+        int count = beats.Count;
+        if (count < 5)
+            return;
+        double[] strength = new double[count];
+        List<double> sorted = new List<double>();
+        for (int k = 0; k < count; ++k)
+        {
+            strength[k] = PeakNear(m_onsets, beats[k], 0.02);
+            sorted.Add(strength[k]);
+        }
+        sorted.Sort();
+        double typical = Math.Max(1e-6, sorted[sorted.Count / 2]);
+
+        // t(x) = the straight line between the ends + x(1-x)(p + qx + rx^2), x = beat / last beat: exact at both ends
+        int K = count - 1;
+        double t0 = beats[0], tK = beats[K];
+        double[,] a = new double[3, 3];
+        double[] rhs = new double[3];
+        double[] basis = new double[3];
+        for (int k = 1; k < K; ++k)
+        {
+            double w = Math.Min(1, strength[k] / typical);
+            w *= w;
+            double x = k / (double)K;
+            double bump = x * (1 - x);
+            basis[0] = bump;
+            basis[1] = bump * x;
+            basis[2] = bump * x * x;
+            double target = beats[k] - (t0 + (tK - t0) * x);
+            for (int r = 0; r < 3; ++r)
+            {
+                rhs[r] += w * basis[r] * target;
+                for (int c = 0; c < 3; ++c)
+                    a[r, c] += w * basis[r] * basis[c];
+            }
+        }
+        for (int r = 0; r < 3; ++r)
+            a[r, r] += 1e-9;
+        double[] coef = Solve(a, rhs, 3);
+        if (coef == null)
+            return;
+
+        int index = 0;
+        for (int i = first; i <= last; ++i)
+        {
+            Segment segment = segments[i];
+            for (int b = 0; b < segment.beats.Length; ++b, ++index)
+            {
+                if (index == 0 || strength[index] >= typical * WeakShare)
+                    continue;
+                double x = index / (double)K;
+                segment.beats[b] = t0 + (tK - t0) * x + x * (1 - x) * (coef[0] + coef[1] * x + coef[2] * x * x);
+                if (segment.halves != null)
+                    segment.halves[b] = double.NaN;
+            }
+            if (segment.beats.Length > 0)
+                segment.downbeat = segment.beats[0];
+        }
+        // Each measure's tempo to match, so the markers line up with the next measure's start
+        for (int i = Math.Max(1, first - 1); i <= last; ++i)
+        {
+            Segment segment = segments[i];
+            if (segment.beats != null && segment.beats.Length > 0)
+                segment.bpm = 60 * segment.beats.Length / (segments[i + 1].downbeat - segment.downbeat);
+        }
+    }
+
+    // Gaussian elimination with partial pivoting; null if it can't be solved
+    static double[] Solve(double[,] a, double[] b, int n)
+    {
+        double[,] m = new double[n, n + 1];
+        for (int r = 0; r < n; ++r)
+        {
+            for (int c = 0; c < n; ++c)
+                m[r, c] = a[r, c];
+            m[r, n] = b[r];
+        }
+        for (int c = 0; c < n; ++c)
+        {
+            int pivot = c;
+            for (int r = c + 1; r < n; ++r)
+            {
+                if (Math.Abs(m[r, c]) > Math.Abs(m[pivot, c]))
+                    pivot = r;
+            }
+            if (Math.Abs(m[pivot, c]) < 1e-12)
+                return null;
+            for (int k = 0; k <= n; ++k)
+            {
+                double swap = m[c, k];
+                m[c, k] = m[pivot, k];
+                m[pivot, k] = swap;
+            }
+            for (int r = 0; r < n; ++r)
+            {
+                if (r == c)
+                    continue;
+                double f = m[r, c] / m[c, c];
+                for (int k = c; k <= n; ++k)
+                    m[r, k] -= f * m[c, k];
+            }
+        }
+        double[] x = new double[n];
+        for (int r = 0; r < n; ++r)
+            x[r] = m[r, n] / m[r, r];
+        return x;
+    }
+
+    const double KeepShare = 0.9;       // The old beat is kept where it lines up at least this well against the change
+
+    // Every beat of the segments from 'first' up to (not including) 'last', until 'end'
+    static List<double> SegmentBeats(List<Segment> segments, int first, int last, double end)
+    {
+        List<double> beats = new List<double>();
+        for (int i = first; i < last; ++i)
+        {
+            double until = i + 1 < segments.Count ? segments[i + 1].downbeat : end;
+            Segment segment = segments[i];
+            if (segment.beats != null)
+            {
+                foreach (double b in segment.beats)
+                {
+                    if (b < until - 0.001)
+                        beats.Add(b);
+                }
+                continue;
+            }
+            double period = 60 / segment.bpm;
+            for (double t = segment.downbeat; t < until - 0.001; t += period)
+                beats.Add(t);
+        }
+        return beats;
+    }
+
+    // How much of the strongest sound around each beat sits right on it (1 = all of it)
+    double ShareOnBeats(List<double> beats)
+    {
+        double on = 0, around = 0;
+        for (int i = 0; i < beats.Count; ++i)
+        {
+            double gap = i + 1 < beats.Count ? beats[i + 1] - beats[i] : (i > 0 ? beats[i] - beats[i - 1] : 0.5);
+            double offset;
+            on += PeakNear(m_onsets, beats[i], 0.02);
+            around += StrongestNear(beats[i], gap * 0.45, out offset);
+        }
+        return around > 0 ? on / around : 0;
+    }
+
+    // A change of time signature (a bar of 3 or 5, an odd-meter riff) moves where the measures start but keeps the
+    // beat, and the measure checks read it as a tempo change. Wherever the beat from before a change still lands on
+    // the music through it about as well as what was found, the beat never changed: keep it.
+    void KeepSteadyBeat(Map map)
+    {
+        List<Segment> segments = map.segments;
+        int i = 1;
+        while (i < segments.Count)
+        {
+            Segment previous = segments[i - 1];
+            if (previous.ramp || previous.beats != null)
+            {
+                ++i;
+                continue;
+            }
+            int j = i + 1;
+            while (j < segments.Count && (segments[j].ramp || segments[j].beats != null))
+                ++j;
+            double from = segments[i].downbeat, to = j < segments.Count ? segments[j].downbeat : duration;
+            double found = ShareOnBeats(SegmentBeats(segments, i, j, duration));
+            List<double> oldBeats = new List<double>();
+            double period = 60 / previous.bpm;
+            for (double t = previous.downbeat + Math.Ceiling((from - previous.downbeat) / period - 1e-6) * period; t < to - 0.001; t += period)
+                oldBeats.Add(t);
+            if (oldBeats.Count < 4 || ShareOnBeats(oldBeats) < found * KeepShare)
+            {
+                i = j;
+                continue;
+            }
+            segments.RemoveRange(i, j - i);
+            // The part after it is the same tempo again, on the same beat: one tempo all through
+            if (i < segments.Count && Math.Abs(segments[i].bpm / previous.bpm - 1) < 0.003)
+            {
+                double beatsIn = (segments[i].downbeat - previous.downbeat) / period;
+                if (Math.Abs(beatsIn - Math.Round(beatsIn)) * period < 0.025)
+                    segments.RemoveAt(i);
+            }
+        }
     }
 
     // Whether a tempo fits the music straight after a moment: most of the next measures line up
@@ -1312,6 +1694,7 @@ public class AutoTempoDetector
                 double changeAt = check.unsureMeasures[runStart];
                 m_pendingUnsure = check.unsureMeasures.GetRange(runStart, check.unsureMeasures.Count - runStart);
 
+                Segment current = map.segments[map.segments.Count - 1];
                 Candidate changed = NewTempoAt(changeAt, tempo);
                 if (changed != null && FitsFrom(changed, changeAt, beatsPerMeasure))
                 {
@@ -1321,7 +1704,6 @@ public class AutoTempoDetector
                     break;
                 }
 
-                Segment current = map.segments[map.segments.Count - 1];
                 Candidate after;
                 double afterDownbeat;
                 List<Segment> ramp = FindRamp(current, changeAt, beatsPerMeasure, out after, out afterDownbeat);
@@ -1431,17 +1813,260 @@ public class AutoTempoDetector
     // 'chartStart' is where the chart's 0 is in the audio (the song's offset)
     public Map MapAuto(int beatsPerMeasure, double chosenBpm, Mode mode, double chartStart = 0)
     {
+        return MapAuto(beatsPerMeasure, chosenBpm, mode, chartStart, null);
+    }
+
+    // 'anchors': moments (audio seconds) the user marked as the first beat of a measure, or null
+    public Map MapAuto(int beatsPerMeasure, double chosenBpm, Mode mode, double chartStart, List<double> anchors)
+    {
         Map steady = MapSong(beatsPerMeasure, chosenBpm);
         if (mode != Mode.Follow || steady.segments.Count == 0)
         {
+            KeepSteadyBeat(steady);
+            SmoothRamps(steady);
             Tidy(steady, beatsPerMeasure, chartStart, true);
+            if (anchors != null && anchors.Count > 0 && steady.segments.Count > 0)
+                ApplyAnchors(steady, anchors, beatsPerMeasure);
+            else
+                FindOddBars(steady, beatsPerMeasure);
             return steady;
         }
         Map followed = BestFollow(steady, beatsPerMeasure);
         followed.followed = true;
         // Following keeps its exact tempos: they are what it's for
         Tidy(followed, beatsPerMeasure, chartStart, false);
+        if (anchors != null && anchors.Count > 0 && followed.segments.Count > 0)
+            ApplyAnchors(followed, anchors, beatsPerMeasure);
         return followed;
+    }
+
+    const double AnchorToMapSeconds = 0.05;     // A mark this close to one of the map's beats goes onto it
+    const double AnchorSnapSeconds = 0.03;      // ...otherwise onto the clearest hit this close
+
+    // The tempo the map has at a moment
+    static double TempoAt(List<Segment> segments, double t)
+    {
+        double bpm = segments[0].bpm;
+        foreach (Segment segment in segments)
+        {
+            if (segment.downbeat > t)
+                break;
+            bpm = segment.bpm;
+        }
+        return bpm;
+    }
+
+    /// <summary>
+    /// Fits the map to the user's "beat 1 is here" marks: between two marks, as many measures as the map's tempo
+    /// there fits best, at the one tempo that lands exactly on both. Before the first mark and after the last, the
+    /// map is kept.
+    /// </summary>
+    void ApplyAnchors(Map map, List<double> anchors, int beatsPerMeasure)
+    {
+        List<double> marks = anchors.FindAll(t => !double.IsNaN(t) && !double.IsInfinity(t) && t >= 0 && t < duration);
+        if (marks.Count == 0)
+            return;
+        marks.Sort();
+        for (int i = marks.Count - 1; i > 0; --i)
+        {
+            if (marks[i] - marks[i - 1] < 0.1)
+                marks.RemoveAt(i);
+        }
+        List<Segment> old = map.segments;
+        // A mark placed by hand is a few ms off. Where the map already has a beat close by, that beat is where the
+        // music really is (it's lined up over many beats); elsewhere the mark goes onto the hit next to it.
+        List<double> oldBeats = SegmentBeats(old, 0, old.Count, duration);
+        for (int i = 0; i < marks.Count; ++i)
+        {
+            int index = oldBeats.BinarySearch(marks[i]);
+            if (index < 0)
+                index = ~index;
+            double nearest = double.NaN;
+            foreach (int k in new[] { index - 1, index })
+            {
+                if (k >= 0 && k < oldBeats.Count && (double.IsNaN(nearest) || Math.Abs(oldBeats[k] - marks[i]) < Math.Abs(nearest - marks[i])))
+                    nearest = oldBeats[k];
+            }
+            if (!double.IsNaN(nearest) && Math.Abs(nearest - marks[i]) <= AnchorToMapSeconds)
+                marks[i] = nearest;
+            else
+            {
+                double hit = SnapToOnset(marks[i], AnchorSnapSeconds);
+                if (!double.IsNaN(hit))
+                    marks[i] = hit;
+            }
+        }
+        double first = marks[0], last = marks[marks.Count - 1];
+        double lastBpm = TempoAt(old, last);
+        List<Segment> result = new List<Segment>();
+        foreach (Segment segment in old)
+        {
+            if (segment.downbeat < first - 0.05)
+                result.Add(segment);
+        }
+
+        for (int i = 0; i + 1 < marks.Count; ++i)
+        {
+            CheckDeadline();
+            double from = marks[i], to = marks[i + 1];
+            double bpm = TempoAt(old, (from + to) / 2);
+            double measure = 60 * beatsPerMeasure / bpm;
+            int count = Math.Max(1, (int)Math.Round((to - from) / measure));
+            // One steady tempo from mark to mark. (Nudging each measure, or each beat, onto the hits did worse on the
+            // test pack: hits wobble more than a drummer's tempo does over a few measures.)
+            Segment span = new Segment { downbeat = from, bpm = 60 * beatsPerMeasure * count / (to - from) };
+            if (i + 2 == marks.Count)
+                lastBpm = span.bpm;
+            result.Add(span);
+        }
+
+        // After the last mark: the tempo it ends in, until the map's next change after it
+        result.Add(new Segment { downbeat = last, bpm = lastBpm });
+        double settled = last + 60 * beatsPerMeasure / lastBpm;
+        foreach (Segment segment in old)
+        {
+            if (segment.downbeat > settled)
+                result.Add(segment);
+        }
+        map.segments = result;
+        map.oddBars.Clear();
+        map.unsureMeasures.RemoveAll(t => t >= first - 0.05 && t < last);
+    }
+
+    public static double OddBarCost = 30;     // Tuned on the test pack
+    const int OddBarReach = 2;      // Bars this many beats shorter or longer than usual are looked for (2/4 to 6/4)
+
+    // Measures of another length: within each steady tempo, the measure lines are put where the strongest "a measure
+    // starts here" beats are (kick, chords changing, loudness changing), each measure the usual length or up to
+    // OddBarReach beats shorter or longer. An odd one costs OddBarCost, so it takes a clear, lasting move of the
+    // accents to bring one in.
+    void FindOddBars(Map map, int beatsPerMeasure)
+    {
+        map.oddBars.Clear();
+        for (int s = 0; s < map.segments.Count; ++s)
+        {
+            Segment segment = map.segments[s];
+            if (segment.ramp || segment.beats != null)
+                continue;
+            double end = s + 1 < map.segments.Count ? map.segments[s + 1].downbeat : duration;
+            double period = 60 / segment.bpm;
+            int count = (int)Math.Floor((end - segment.downbeat) / period + 0.5);
+            if (count < beatsPerMeasure * 8)
+                continue;
+
+            double[] kick = new double[count], chord = new double[count], loud = new double[count];
+            for (int k = 0; k < count; ++k)
+            {
+                double t = segment.downbeat + k * period;
+                kick[k] = PeakNear(m_kicks, t + KickLatencySeconds, 0.03) + 0.05 * PeakNear(m_onsets, t, 0.015);
+                chord[k] = ChordChange(t, period);
+                loud[k] = Math.Abs(Loudness(t, t + period) - Loudness(t - period, t));
+            }
+            double[] accent = new double[count];
+            foreach (double[] sign in new[] { kick, chord, loud })
+            {
+                double mean = 0, spread = 0;
+                foreach (double v in sign)
+                    mean += v;
+                mean /= count;
+                foreach (double v in sign)
+                    spread += (v - mean) * (v - mean);
+                spread = Math.Sqrt(spread / count);
+                if (spread <= 0)
+                    continue;
+                for (int k = 0; k < count; ++k)
+                    accent[k] += (sign[k] - mean) / spread;
+            }
+
+            // Best score with a measure line on beat k, and the measure length that got there
+            double[] best = new double[count + 1];
+            int[] from = new int[count + 1];
+            for (int k = 1; k <= count; ++k)
+                best[k] = double.MinValue;
+            best[0] = accent[0];
+            for (int k = 1; k <= count; ++k)
+            {
+                for (int length = Math.Max(2, beatsPerMeasure - OddBarReach); length <= beatsPerMeasure + OddBarReach; ++length)
+                {
+                    int previous = k - length;
+                    if (previous < 0 || best[previous] == double.MinValue)
+                        continue;
+                    // The song's (or the tempo's) last measure can be cut short for free
+                    double cost = length == beatsPerMeasure || k == count ? 0 : OddBarCost;
+                    double score = best[previous] - cost + (k < count ? accent[k] : 0);
+                    if (score > best[k])
+                    {
+                        best[k] = score;
+                        from[k] = previous;
+                    }
+                }
+            }
+            // Ending anywhere in the last measure
+            int last = count;
+            for (int k = Math.Max(0, count - beatsPerMeasure + 1); k <= count; ++k)
+            {
+                if (best[k] != double.MinValue && best[k] > best[last])
+                    last = k;
+            }
+            if (best[last] == double.MinValue)
+                continue;
+            List<OddBar> found = new List<OddBar>();
+            for (int k = last; k > 0; k = from[k])
+            {
+                int length = k - from[k];
+                if (length != beatsPerMeasure && k != count)
+                    found.Add(new OddBar { start = segment.downbeat + from[k] * period, beats = length });
+            }
+            found.Reverse();
+            map.oddBars.AddRange(found);
+        }
+    }
+
+    // How many beats (counting from the chart's start) the markers put before a moment of the chart
+    public static double BeatPosition(List<Marker> markers, int beatsPerMeasure, double chartTime)
+    {
+        double time = 0;
+        for (int i = 0; i < markers.Count; ++i)
+        {
+            double position = markers[i].measure * beatsPerMeasure + markers[i].beat;
+            double beatLength = 60 / markers[i].bpm;
+            if (i + 1 < markers.Count)
+            {
+                double next = markers[i + 1].measure * beatsPerMeasure + markers[i + 1].beat;
+                double nextTime = time + (next - position) * beatLength;
+                if (chartTime >= nextTime)
+                {
+                    time = nextTime;
+                    continue;
+                }
+            }
+            return position + (chartTime - time) / beatLength;
+        }
+        return 0;
+    }
+
+    public class SignatureMarker
+    {
+        public int beat;            // Beats from the chart's start
+        public int beatsPerMeasure;
+    }
+
+    /// <summary>The time signature markers for a map's odd bars: each odd bar, then back to the usual.</summary>
+    public static List<SignatureMarker> ToSignatures(List<Marker> markers, List<OddBar> oddBars, double chartStart, int beatsPerMeasure)
+    {
+        List<SignatureMarker> signatures = new List<SignatureMarker>();
+        foreach (OddBar bar in oddBars)
+        {
+            int beat = (int)Math.Round(BeatPosition(markers, beatsPerMeasure, bar.start - chartStart));
+            if (beat <= 0)
+                continue;
+            if (signatures.Count > 0 && signatures[signatures.Count - 1].beat == beat)
+                signatures.RemoveAt(signatures.Count - 1);      // The odd bar comes straight after the last one
+            if (signatures.Count == 0 || signatures[signatures.Count - 1].beatsPerMeasure != bar.beats)
+                signatures.Add(new SignatureMarker { beat = beat, beatsPerMeasure = bar.beats });
+            signatures.Add(new SignatureMarker { beat = beat + bar.beats, beatsPerMeasure = beatsPerMeasure });
+        }
+        return signatures;
     }
 
     const double StartSnapSeconds = 0.05;   // A first downbeat this close to a measure line from the chart's start sits on it
@@ -1739,6 +2364,12 @@ public class AutoTempoDetector
     /// </summary>
     public static List<Marker> ToMarkers(List<Segment> segments, double chartStart, int beatsPerMeasure)
     {
+        return ToMarkers(segments, chartStart, beatsPerMeasure, null);
+    }
+
+    // With 'oddBars', the measures of another length are counted in, so the markers after them stay on their beats
+    public static List<Marker> ToMarkers(List<Segment> segments, double chartStart, int beatsPerMeasure, List<OddBar> oddBars)
+    {
         List<Marker> markers = new List<Marker>();
         if (segments.Count == 0)
             return markers;
@@ -1766,10 +2397,26 @@ public class AutoTempoDetector
             markers.Add(new Marker { measure = measure, bpm = segments[0].bpm });
         measure += firstLine;
 
+        double shift = 0;   // Beats the odd bars so far added (or took away)
+        int firstShifted = markers.Count;
         for (int i = 1; i < segments.Count; ++i)
         {
             double length = 60 / segments[i - 1].bpm * beatsPerMeasure;
             double gap = segments[i].downbeat - segments[i - 1].downbeat;
+            int extra = 0;
+            if (oddBars != null)
+            {
+                foreach (OddBar bar in oddBars)
+                {
+                    if (bar.start >= segments[i - 1].downbeat - 0.001 && bar.start < segments[i].downbeat - 0.001)
+                        extra += bar.beats - beatsPerMeasure;
+                }
+            }
+            gap -= extra * 60 / segments[i - 1].bpm;
+            for (int m = firstShifted; m < markers.Count; ++m)
+                markers[m].beat += shift;
+            firstShifted = markers.Count;
+            shift += extra;
             int count = Math.Max(1, (int)Math.Round(gap / length));
             double last = gap - (count - 1) * length;     // The measure that brings the next downbeat onto a line
             // A nudge of a percent or so is just the new part's start found a few milliseconds off: no marker for it
@@ -1806,6 +2453,9 @@ public class AutoTempoDetector
                 markers.Add(new Marker { measure = measure, beat = b + 0.5, bpm = 30 / (next - half) });
             }
         }
+
+        for (int m = firstShifted; m < markers.Count; ++m)
+            markers[m].beat += shift;
 
         // Two markers on one beat: the later one wins
         for (int i = markers.Count - 2; i >= 0; --i)
